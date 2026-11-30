@@ -46,6 +46,8 @@ node --test tests/frontend/*.cjs
 
 `tests/backend/`는 API·검증·상태 전환, `tests/frontend/`는 Excel/DOM 대역을 통한 읽기·쓰기·복구, `tests/helpers/`는 그 대역을 담당한다. 실제 Excel의 화면·계산 엔진과 실제 모델 해석은 별도로 확인한다.
 
+[CI와 로컬 업무 데이터 검증](docs/testing.md)은 자동 테스트의 입력·파일 의존성, GitHub 검사 결과 확인 방법과 실제 Excel·PDF를 사용하는 로컬 검증 절차를 구분해 설명한다.
+
 `scripts/evaluate_routing.py`, `scripts/evaluate_agent.py`는 설정된 **실제 모델을 호출**하는 합성 데이터 점검이다. 실제 Excel 파일은 읽거나 수정하지 않는다. 실행 환경에 맞춰 `PYTHONPATH=src KCS_ENV=external .venv/bin/python scripts/evaluate_agent.py`처럼 실행한다. 라우팅 평가의 도움 카드 사례는 보류된 흐름을 포함하므로 현재 기능 지원 판정과 구분한다.
 
 ## 디버깅 로그

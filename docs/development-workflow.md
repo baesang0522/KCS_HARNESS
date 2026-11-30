@@ -9,7 +9,7 @@ Issue 선택 → Coder 전용 브랜치·Worktree → 구현·테스트 → 사�
   → Reviewer가 최신 SHA의 CI 통과 확인 → 조건 재확인·병합
 ```
 
-2026-11-28 확인 기준, CI(커밋마다 자동 실행하는 검사), `main` 브랜치 보호, Issue·PR 이벤트에 따른 Coder/Reviewer 자동 실행은 아직 미구축이다. GitHub Actions 워크플로는 0개이고 `main` 보호와 저장소 ruleset도 설정돼 있지 않다. Issue 등록·PR 생성만으로 다음 작업이 시작되지 않는다. 사용자가 각 채팅에 요청하고 결과를 전달한다. 검사 목록이 비어 있는 상태는 CI 통과가 아니며, 현재처럼 CI가 미구축이면 새 공통 스킬의 병합 조건을 충족하지 못한다.
+2026-11-30 [PR #59](https://github.com/baesang0522/KCS_HARNESS/pull/59)가 `main`에 반영돼 [CI 워크플로](../.github/workflows/ci.yml)가 PR 생성·재개·커밋 업데이트와 `main` push에서 `Backend tests`·`Frontend tests`를 실행한다. `main` 브랜치 보호·저장소 ruleset과 Issue·PR 이벤트에 따른 Coder/Reviewer 자동 실행은 아직 미구축이다. 테스트는 자동 실행되지만 구현·리뷰·병합은 사용자가 각 채팅에 요청하고 결과를 전달한다. CI와 실제 업무 데이터 검증의 범위는 [검증 안내](testing.md)를 따른다. 다른 PR의 성공이나 이전 SHA의 성공으로 현재 PR의 최신 SHA 검사를 대신하지 않는다.
 
 ## 1. 준비와 역할 분리
 
@@ -103,7 +103,7 @@ node --test tests/frontend/*.cjs
 | `tests/frontend/` | Excel·화면 대역을 이용한 읽기·쓰기, 작업 전환, 복구 등 |
 | `tests/helpers/` | 프론트 테스트에서 사용하는 Excel API·DOM 대역 |
 
-이 회귀 테스트는 실제 모델을 호출하지 않는다. 다만 `tests/backend/test_prompt_startup.py`의 `test_external_server_starts_with_real_runtime_and_prompts`는 `external` 설정으로 서버 초기화를 검증하므로 Worktree의 `src/config.yml`이 필요하다. 설정을 읽는 곳은 `src/settings.py`의 `load_settings()`이며, 런타임 초기화는 `src/runtime.py`의 `create_runtime()`이 맡는다. 설정 오류나 의존성 누락으로 실행되지 않은 검사는 통과로 기록하지 않는다.
+이 회귀 테스트는 실제 모델을 호출하지 않는다. `tests/backend/test_prompt_startup.py`의 `test_external_server_starts_with_real_runtime_and_prompts`는 `settings.CONFIG_PATH`를 비밀값 없는 `tests/fixtures/runtime.yml`로 바꿔 `external` 환경의 서버 초기화를 검증한다. 자동 테스트에 로컬 `src/config.yml`이나 모델 서버는 필요하지 않으며 실제 네트워크 연결 시도는 실패 처리한다. `src/settings.py`의 `load_settings()`로 YAML을 읽고 `src/runtime.py`의 `create_runtime()`으로 런타임을 만드는 검증은 유지한다. 실제 앱 실행 설정과 자동 테스트 설정은 구분하며, 설정 오류나 의존성 누락으로 실행되지 않은 검사는 통과로 기록하지 않는다.
 
 관련 테스트만 먼저 실행할 때는 실제 파일명을 지정한다. 예를 들어 문서 처리 테스트는 다음과 같다.
 
@@ -215,7 +215,7 @@ Reviewer는 최신 head SHA의 독립 검토 기록과 CI 통과를 확인한다
 
 `gh pr checks`와 `gh pr checks --required` 결과를 프로젝트 규칙·CI 워크플로와 대조해 필요한 테스트가 검토한 최신 head에 대해 실제로 실행돼 성공했는지 확인한다. PR의 임시 병합 커밋을 검사하는 CI라면 검토한 head와 현재 기준 브랜치에 대한 실행인지 확인한다. 필수 검사 지정이 없어 `--required` 결과가 비어 있어도 전체 검사와 워크플로를 확인한다.
 
-**CI 미구축, 전체 검사 없음, 필요한 검사 누락·실패·대기·취소·실행 건너뜀·확인 불가이면 병합을 중단한다.** 로컬 테스트 통과나 관련 없는 성공 검사로 CI를 대체하지 않는다. 따라서 현재 문서에 기록한 CI 미구축 상태에서는 독립 검토를 마쳐도 병합할 수 없다.
+**CI 미구축, 전체 검사 없음, 필요한 검사 누락·실패·대기·취소·실행 건너뜀·확인 불가이면 병합을 중단한다.** 로컬 테스트 통과나 관련 없는 성공 검사로 CI를 대체하지 않는다. 현재는 #59에서 추가된 두 CI 검사를 해당 PR의 최신 SHA에서 확인해야 한다. #59 자체의 성공으로 다른 PR의 검사 없음·실패·대기를 대신할 수 없다.
 
 충돌, 미해결 문제, 실제 병합 권한 부족도 중단 사유다. GitHub Approve는 공통 스킬 자체의 필수 조건이 아니지만, 저장소 보호 규칙에서 별도로 GitHub 승인을 요구하면 그 조건은 충족해야 한다. 독립 검토 기록으로 보호 규칙을 대신하거나 계정 전환·보호 규칙 변경·관리자 강제 병합으로 우회하지 않는다. 저장소가 GitHub 승인을 요구하지 않으면 승인 목록이나 `reviewDecision`이 비어 있다는 이유만으로 병합을 막지 않는다.
 

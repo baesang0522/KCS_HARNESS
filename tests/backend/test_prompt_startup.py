@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -20,13 +21,17 @@ class PromptStartupTests(unittest.TestCase):
                     self.assertNotIn('묶음 검토 보류(2026-11-18)', prompt)
 
     def test_external_server_starts_with_real_runtime_and_prompts(self):
-        with patch.dict(os.environ, {'KCS_ENV': 'external'}):
+        config = Path(__file__).resolve().parents[1] / 'fixtures/runtime.yml'
+        with (patch.dict(os.environ, {'KCS_ENV': 'external'}),
+              patch('settings.CONFIG_PATH', config),
+              patch('socket.socket.connect', side_effect=AssertionError('startup must not contact a model server'))):
             with TestClient(app) as client:
                 self.assertEqual(client.get('/health').json(), {'status': 'ok'})
                 response = client.post('/conversations')
                 self.assertEqual(response.status_code, 200)
                 self.assertIn('conversation_id', response.json())
                 self.assertIn('채팅 작업 설정:', app.state.runtime.tools_prompt)
+                self.assertEqual(app.state.runtime.settings.llm.model, 'test-model')
 
 
 if __name__ == '__main__':
