@@ -1,0 +1,50 @@
+# CI와 로컬 업무 데이터 검증
+
+자동 테스트는 코드의 회귀를 확인하고, 실제 업무 데이터 검증은 로컬에서 별도로 수행한다. CI 통과가 실제 Excel 화면·계산 결과·업무용 PDF 추출·모델 해석의 검증 완료를 뜻하지 않는다.
+
+## GitHub Actions 자동 테스트
+
+[CI 워크플로](../.github/workflows/ci.yml)는 PR 생성·재개·커밋 업데이트와 `main` push에 실행된다. PR에서는 GitHub가 만든 임시 병합 커밋을 검사하므로 PR head와 기준 브랜치가 함께 반영된다. 경로별 제외나 테스트 건너뛰기는 두지 않는다.
+
+| 검사 | 환경과 실행 명령 |
+| --- | --- |
+| `Backend tests` | Ubuntu 24.04, Python 3.12, uv 0.12.6. `uv sync --locked --python 3.12` 후 `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests/backend -p 'test_*.py'` |
+| `Frontend tests` | Ubuntu 24.04, Node.js 24. `node --test tests/frontend/*.cjs` |
+
+두 검사는 별도 job이라 한쪽이 실패해도 다른 쪽 결과를 확인할 수 있다. 프론트 테스트는 Node 내장 테스트 실행기와 저장소의 대역만 사용하므로 npm 패키지 설치가 필요 없다. Python 패키지는 `uv.lock`을 그대로 사용하며 CI에서 잠금 파일을 다시 만들지 않는다. Actions는 공식 저장소의 커밋 SHA로 고정한다.
+
+PR의 Checks 또는 저장소 Actions에서 최신 커밋의 두 job과 테스트 실행 단계 결과를 확인한다. 명령으로는 `gh pr checks <PR URL>`과 `gh run view <실행 ID> --repo baesang0522/KCS_HARNESS`를 사용한다. 이전 커밋의 성공이나 검사 없음·대기·실패를 통과로 보지 않는다. 이 워크플로는 브랜치 보호 설정이나 자동 병합을 구성하지 않는다.
+
+## 자동 테스트 입력과 파일 의존성
+
+| 테스트·보조 코드 | 사용하는 입력과 파일 |
+| --- | --- |
+| `tests/backend/test_documents.py`의 `pdf_bytes()` | 코드에 적힌 합성 문자열·도형으로 메모리에서 PDF를 생성한다. 실제 업로드·추출 경로를 검사한다. |
+| `tests/backend/test_pdf_tables.py`의 `table_pdf()` 및 이를 사용하는 PDF 진단·혼합 추출 테스트 | 합성 표를 임시 디렉터리에 PDF로 생성하고 추출한다. 업무용 PDF를 읽지 않는다. |
+| `tests/backend/test_prompt_startup.py` | `tests/fixtures/runtime.yml`로 YAML 로딩과 실제 런타임·프롬프트 초기화를 검사한다. `src/config.yml`의 로컬 설정을 읽지 않고, 실제 네트워크 연결 시도는 실패시킨다. |
+| 나머지 백엔드 API·모델 테스트 | 코드 내 문자열·행·객체, `AsyncMock`, HTTP 대역을 사용한다. Codex 실행 테스트도 subprocess를 대체하므로 CLI 인증이 필요 없다. |
+| `tests/helpers/excel_mock.cjs`, `taskpane_dom.cjs`, `investigation_host.cjs` | 메모리의 셀·시트·DOM 대역과 `src/static/excel/`의 HTML·JS, `src/services/error_messages.json`을 읽는다. 실제 Excel 설치·통합문서가 필요 없다. |
+| `tests/frontend/test_group_review.cjs` | 저장소의 `tests/helpers/group_review_fixture.html`을 읽는다. |
+
+검토한 자동 테스트에는 로컬 업무용 Excel·PDF·CSV 의존성이 없다. 합성 PDF의 파일 입출력과 파서 검증은 그대로 실행한다. 테스트에 표시되는 PDF 파일명은 합성 데이터 또는 대역의 메타데이터이며 실제 업무 파일을 요구하지 않는다.
+
+CI에는 업무용 파일·개인정보·비밀 설정·API 키를 추가하지 않는다. 모델 서버를 실행하거나 실제 Excel을 설치하지 않으며, 업무 데이터나 로그를 artifact로 업로드하는 단계도 없다. 이후 로컬 업무 파일을 요구하는 테스트가 생기면 해당 테스트·파일 의존성과 필요한 조치를 보고한다. 파일을 올리거나 테스트를 조용히 삭제·건너뛰어 통과시키지 않는다.
+
+## 로컬 자동 테스트와 업무 데이터 검증
+
+Worktree 루트에서 CI와 같은 자동 테스트를 실행할 수 있다.
+
+```sh
+uv sync --locked --python 3.12
+PYTHONPATH=src .venv/bin/python -m unittest discover -s tests/backend -p 'test_*.py'
+node --test tests/frontend/*.cjs
+```
+
+실제 업무 검증은 다음 순서로 별도 수행한다.
+
+1. 사용할 커밋 SHA를 기록하고 승인된 업무 데이터의 복사본을 저장소 밖의 로컬 폴더에 준비한다. 원본은 보존하며 Excel·PDF·CSV, 개인정보와 비밀 설정을 커밋하지 않는다.
+2. [README 실행 안내](../README.md#실행)에 따라 로컬 모델 서버·앱 서버와 Excel 추가 기능을 준비한다. 실제 모델·Excel이 필요한 검증이며 CI 환경과 구분한다.
+3. [사용 안내](usage.md)와 [단계별 선별 안내](condition-workflow.md)에 따라 변경 관련 시나리오를 수행한다. PDF 추출 표·문장을 원문과 대조하고, Excel 미리보기·적용 결과와 대상 밖 값 보존을 확인한다. 사용한 경우 필터·수식 계산·중지·실패 복구도 실제 화면에서 확인한다.
+4. 기대 결과와 실제 결과, 실패 조건, 미검증 항목을 로컬 기록으로 남긴다. PR에는 민감 내용을 제외한 시나리오·판정·검증 환경·커밋 SHA만 보고한다. 업무 파일·화면 캡처·원문 로그를 GitHub에 첨부하지 않는다.
+
+`scripts/evaluate_agent.py`와 `scripts/evaluate_routing.py`는 실제 모델을 호출하는 별도 평가다. 합성 입력을 쓰더라도 실제 Excel·업무 PDF 검증을 대신하지 않으며 CI에는 포함하지 않는다. 로컬 모델 호출 로그에는 업무 내용이 남을 수 있으므로 공유할 검증 요약과 원문 로그를 구분한다.
