@@ -1,0 +1,8 @@
+# Synthetic startup settings; no credentials or running model server required.
+environments:
+  external:
+    llm:
+      provider: openai_compatible
+      base_url: http://model.test/v1
+      model: test-model
+      api_key: not-needed
