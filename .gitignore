@@ -237,7 +237,9 @@ __pycache__
 .pytest_cache
 ./src/config.yml
 /src/config.yml
-# Local developer launch scripts may contain machine-specific paths.
-/run_external_sj.sh
 /data/
 .DS_Store
+/test_data
+# Local developer launch scripts may contain machine-specific paths.
+/run_external_sj.sh
+
