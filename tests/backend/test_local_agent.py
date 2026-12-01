@@ -1,9 +1,14 @@
 """로컬 실행기의 권한·중복·전원·SHA 경계를 외부 서비스 없이 검증한다."""
 import importlib.util
 import json
+import os
 from pathlib import Path
+import select
+import signal
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -165,14 +170,54 @@ class LocalAgentTests(unittest.TestCase):
         self.assertIn('123', popen.call_args_list[1].args[0])
         self.assertEqual(agent.load_state(self.root)['issue-9-1']['codex_pid'], 123)
 
-    def test_stubborn_process_group_is_killed_after_grace_period(self):
+    def test_already_gone_process_group_is_reaped_without_error(self):
         process = MagicMock(pid=123)
-        process.poll.return_value = None
-        process.wait.side_effect = [subprocess.TimeoutExpired('codex', 10), 0]
-        with patch.object(agent.os, 'killpg') as kill:
+        with patch.object(agent.os, 'killpg', side_effect=ProcessLookupError):
             agent.stop_process(process)
-        self.assertEqual([c.args[1] for c in kill.call_args_list],
-                         [agent.signal.SIGTERM, agent.signal.SIGKILL])
+        process.wait.assert_called_once_with()
+
+    def assert_child_stops(self, parent_exits):
+        child_code = ('import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); '
+                      'print(os.getpid(), flush=True); time.sleep(60)')
+        parent_code = ('import subprocess, sys, time; '
+                       f'p = subprocess.Popen([sys.executable, "-c", {child_code!r}], '
+                       'stdout=subprocess.PIPE, text=True); '
+                       'print(p.stdout.readline().strip(), flush=True); '
+                       + ('p.stdout.close()' if parent_exits else 'time.sleep(60)'))
+        process = subprocess.Popen([sys.executable, '-c', parent_code], start_new_session=True,
+                                   stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertTrue(select.select([process.stdout], [], [], 5)[0], 'child did not start')
+            child_pid = int(process.stdout.readline().strip())
+            self.assertEqual(os.getpgid(child_pid), process.pid)
+            if parent_exits:
+                process.wait(timeout=5)
+            with patch.object(agent, 'STOP_GRACE_SECONDS', 0.2, create=True):
+                agent.stop_process(process)
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                result = subprocess.run(['ps', '-o', 'stat=', '-p', str(child_pid)],
+                                        text=True, capture_output=True)
+                # An orphan may briefly be a zombie until the host init process reaps it.
+                if not result.stdout.strip() or result.stdout.strip().startswith('Z'):
+                    break
+                time.sleep(0.02)
+            else:
+                self.fail('SIGTERM을 무시하는 자식이 부모 종료 후 계속 실행 중이다')
+            self.assertIsNotNone(process.poll())
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=5)
+            process.stdout.close()
+
+    def test_child_stops_when_parent_exits_on_sigterm(self):
+        self.assert_child_stops(parent_exits=False)
+
+    def test_child_stops_even_when_parent_already_exited(self):
+        self.assert_child_stops(parent_exits=True)
 
     def test_command_keeps_sandbox_chatgpt_auth_and_separate_sessions(self):
         command = agent.codex_command(self.root, self.root / 'out', self.root / 'schema')

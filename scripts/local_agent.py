@@ -21,6 +21,7 @@ ROOT = Path.home() / 'Library/Application Support/KCSHarnessAgent'
 SERVICE = 'com.kcsharness.local-agent'
 LABELS = {'coder': 'agent:implement', 'reviewer': 'agent:review'}
 SKILLS = Path.home() / '.agents/skills'
+STOP_GRACE_SECONDS = 10
 SCHEMA = {'type': 'object', 'properties': {
     'outcome': {'type': 'string', 'enum': ['done', 'blocked']},
     'report': {'type': 'string'},
@@ -203,17 +204,26 @@ def codex_command(path, output, schema):
 
 
 def stop_process(process):
-    if process.poll() is None:
+    # The group can outlive its leader: waiting for only Codex leaves test children running.
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        process.wait()
+        return
+    deadline = time.monotonic() + STOP_GRACE_SECONDS
+    while time.monotonic() < deadline:
+        process.poll()
         try:
-            os.killpg(process.pid, signal.SIGTERM)
+            os.killpg(process.pid, 0)
         except ProcessLookupError:
-            process.wait()
-            return
+            break
+        time.sleep(0.05)
+    else:
         try:
-            process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
+        except ProcessLookupError:
+            pass
+    process.wait()
 
 
 def execute(root, key, task, path, state):
