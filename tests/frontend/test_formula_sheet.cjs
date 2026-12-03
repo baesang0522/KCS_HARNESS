@@ -226,12 +226,12 @@ async function overwritePreview(h, rows) {
     preview.plan.actions[0].overwrite='allow';
     return {preview,snapshot};
 }
-test('explicit existing output overwrites constants and formulas across all batches and freezes values',async()=>{
+test('explicit existing output overwrites constants across all batches and freezes values',async()=>{
     for(const automatic of [false,true]) {
         const h=createHost({rows:3036,tableColumns:['input','other','result'],autoFillTable:automatic,calculateValue:r=>r%2?'N':'Y'});
-        h.occupied.set('1,2',{value:'old'});h.occupied.set('1001,2',{formula:'="old"',value:'old'});h.occupied.set('3036,2',{value:false});
+        h.occupied.set('1,2',{value:'old'});h.occupied.set('1001,2',{value:'old'});h.occupied.set('3036,2',{value:false});
         const {preview,snapshot}=await overwritePreview(h,3036);
-        assert.equal(snapshot.has_formulas,true);assert.equal(h.writes.length,0);
+        assert.equal(snapshot.has_formulas,false);assert.equal(h.writes.length,0);
         assert.equal(snapshot.previous_cells.length,4);
         const result=await h.window.formulaSheet.applyFormulaPreview(preview,h.selection,null,null,snapshot);
         assert.equal(result.row_count,3036);
@@ -245,7 +245,8 @@ test('overwrite requires the captured destination and rejects edits since previe
         const {preview,snapshot}=await overwritePreview(h,3);
         await assert.rejects(()=>h.window.formulaSheet.applyFormulaPreview(preview,h.selection),/미리보기를 다시/);
         h.occupied.set('3,2',cell);
-        await assert.rejects(()=>h.window.formulaSheet.applyFormulaPreview(preview,h.selection,null,null,snapshot),/미리보기 이후/);
+        await assert.rejects(()=>h.window.formulaSheet.applyFormulaPreview(preview,h.selection,null,null,snapshot),
+            cell.formula ? /결과 열에 수식.*값으로 변환/ : /미리보기 이후/);
         assert.equal(h.writes.length,0);assert.deepEqual(h.occupied.get('3,2'),cell);
     }
 });
@@ -257,9 +258,10 @@ test('overwrite still stops on a user edit in a later batch and does not freeze 
     },null,snapshot),/1000셀.*미리보기 이후/);
     assert.deepEqual(h.occupied.get('1001,2'),{value:'user edit'});assert.equal(h.valueCopies.length,0);
 });
-test('overwrite preview explains replacement of existing formulas with values',()=>{
+test('overwrite preview explains that existing formulas must be converted before applying',()=>{
     const {createDOM}=require('../helpers/taskpane_dom.cjs'),h=createDOM();h.load('formula/formula_ui.js');
     const ui=h.window.createFormulaUI(h.messages);ui.bind({});
-    ui.showPreview('갱신',{workspace_id:'work',address:'A2:A4'},plan(3),{address:'C2:C4',row_count:3,overwrite:'allow',has_formulas:true});
-    assert.match(h.chatText(),/기존 열의 값을 계산 결과값으로 덮어/);assert.match(h.chatText(),/기존 수식도 결과값으로 교체/);
+    ui.showPreview('갱신',{workspace_id:'work',address:'A2:A4'},plan(3),{address:'C2:C4',row_count:3,overwrite:'allow',has_formulas:false});
+    assert.match(h.chatText(),/기존 열의 값을 계산 결과값으로 덮어/);assert.match(h.chatText(),/수식이 있으면 적용할 수 없어.*값으로 변환/);
+    assert.doesNotMatch(h.chatText(),/기존 수식도 결과값으로 교체/);
 });
