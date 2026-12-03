@@ -13,12 +13,15 @@ def check_evidence(review: Review, allowed: set[int]):
 
 
 def review_parts(prompt, base, columns, rows, proposals=None):
-    """선정 후 분할한다. 검증에서는 한 제안의 근거 행을 함께 유지한다."""
+    """선정 후 분할하며, 검증 근거도 함께 담을 수 없으면 범위를 표시해 나눈다."""
     context = {**base, "columns": columns,
                "selection": {**base["selection"], "group_column_ids": [column["column_id"] for column in columns]},
                "partial_columns": len(columns) != len(base["selection"]["group_column_ids"])}
     if proposals is not None:
         context["proposals"] = proposals
+        supplied = {row["excel_row"] for row in rows}
+        context["partial_rows"] = any(
+            not set(finding["excel_rows"]) <= supplied for finding in proposals)
     try:
         limit = available_bytes(prompt, context, Review)
     except ValueError:
@@ -38,6 +41,10 @@ def review_parts(prompt, base, columns, rows, proposals=None):
         for start, end in ((0, middle), (middle, len(columns))):
             yield from review_parts(prompt, base, columns[start:end],
                                     [{**row, "values": row["values"][start:end]} for row in rows], proposals)
+    elif proposals is not None and len(rows) > 1:
+        middle = len(rows) // 2
+        for part in (rows[:middle], rows[middle:]):
+            yield from review_parts(prompt, base, columns, part, proposals)
     else:
         raise ValueError("한 열의 값·설명과 요청이 분석 입력 예산을 초과했습니다. 데이터를 생략하지 않았습니다.")
 

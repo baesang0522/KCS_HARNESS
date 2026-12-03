@@ -103,6 +103,45 @@ class AdviceColumnTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({c['column_id'] for p in verification for c in p['columns']}, set(data.column_ids))
         self.assertIn('나눠 검토', answer)
 
+    async def test_long_evidence_rows_are_all_verified_without_restoring_rejected_evidence(self):
+        from models.structured import INPUT_BYTES
+        from prompts.loader import load_agent_prompt
+        from pathlib import Path
+        prompt = load_agent_prompt(Path('src/prompts/recommendation.yml')).render()
+        columns = [dict(column_id='note', header='비고', role='reference', description='설명')]
+        data = AdviceRequest(conversation_id=uuid4(), request_id=uuid4(), worksheet_id='sheet',
+            table_id='table', row_start=1, row_count=3, column_ids=['note'],
+            rows=[dict(excel_row=i+2, values=[str(i) + '가' * 7000]) for i in range(3)])
+        calls = []
+        async def invoke(messages):
+            self.assertLessEqual(sum(len(message.content.encode()) for message in messages), INPUT_BYTES)
+            payload = json.loads(messages[-1].content)
+            calls.append(payload)
+            if payload['stage'] == 'scan':
+                findings = [dict(excel_rows=[row['excel_row'] for row in payload['rows']],
+                                 advice='비고 표기 비교 후보')]
+            elif payload['stage'] == 'merge':
+                findings = [finding for report in payload['reviews'] for finding in report['findings']]
+                if not any(call['stage'] == 'verify' for call in calls):
+                    findings = [dict(excel_rows=sorted({number for finding in findings
+                        for number in finding['excel_rows']}), advice='비고 표기 비교 후보')]
+            else:
+                self.assertTrue(payload['partial_rows'])
+                self.assertEqual(payload['proposals'][0]['excel_rows'], [2, 3, 4])
+                # 한 행만으로 확정 가능한 제안만 남기고 3행의 후보는 기각한다.
+                findings = [dict(excel_rows=[row['excel_row']], advice='이 행의 비고 표기 확인 필요')
+                            for row in payload['rows'] if row['excel_row'] != 3]
+            return AIMessage(content=json.dumps(dict(findings=findings)))
+        answer = await generate_advice(SimpleNamespace(advice_model=SimpleNamespace(ainvoke=invoke),
+            recommendation_prompt=prompt), 'AI 정제 의견 줘', dict(columns=columns), data)
+        verified = [row for call in calls if call['stage'] == 'verify' for row in call['rows']]
+        self.assertEqual(verified, [dict(excel_row=row.excel_row, values=row.values, count=1)
+                                    for row in data.rows])
+        self.assertIn('현재 작업 시트의 2행', answer)
+        self.assertIn('현재 작업 시트의 4행', answer)
+        self.assertNotIn('현재 작업 시트의 3행', answer)
+        self.assertNotIn('비고 표기 비교 후보', answer)
+
     async def test_specific_request_then_unspecified_resets_to_all_columns(self):
         from unittest.mock import AsyncMock
         from repositories.conversation_repository import MemoryConversationRepository
