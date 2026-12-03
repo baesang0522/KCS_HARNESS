@@ -63,7 +63,7 @@ function createInvestigationHost() {
             getItemOrNullObject(id){return sheets.find(s=>s.id===id||s.name.toLowerCase()===id.toLowerCase())||{isNullObject:true,load(){}};}},
         settings:{add:(key,value)=>settings.set(key,structuredClone(value)),getItemOrNullObject:key=>({value:settings.get(key),isNullObject:!settings.has(key),load(){}})} }};
     host.Excel={run:fn=>fn(context)};
-    host.window={crypto:require('node:crypto').webcrypto,workspaceSheet:{requireExcel(){}},errorMessages:{ADVICE_GROUP_COLUMNS_REQUIRED:'빈도 집계 열 필요'}};
+    host.window={crypto:require('node:crypto').webcrypto,workspaceSheet:{requireExcel(){}},errorMessages:{}};
     const sandbox=vm.createContext({window:host.window,Excel:host.Excel,console,Map,Set,TextEncoder,Uint8Array});
     host.load=file=>vm.runInContext(fs.readFileSync(path.join(__dirname,'../../src/static/excel',file),'utf8'),sandbox);
     host.addSheet=addSheet;host.sheets=sheets;host.settings=settings;host.context=context;

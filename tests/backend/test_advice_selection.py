@@ -3,12 +3,11 @@ import json
 import unittest
 from types import SimpleNamespace
 from uuid import uuid4
-from unittest.mock import AsyncMock
 
 from langchain_core.messages import AIMessage
 from pydantic import ValidationError
 from services.recommendation.analysis import generate_advice
-from services.recommendation.selection import top_model_combinations
+from services.recommendation.selection import top_combinations
 from services.recommendation.schemas import AdviceRequest
 from test_model_advice import MODEL_COLUMNS, model_data
 
@@ -16,14 +15,14 @@ from test_model_advice import MODEL_COLUMNS, model_data
 class AdviceSelectionTests(unittest.IsolatedAsyncioTestCase):
     def payload(self):
         data = model_data([['note', f'ab{i}', 'paint', 'enamel'] for i in range(102)] +
-                          [['other', 'AB101', 'PAINT', 'ENAMEL']] * 3)
-        rows, scope = top_model_combinations(data, MODEL_COLUMNS)
+                          [['NOTE', 'AB101', 'PAINT', 'ENAMEL']] * 3)
+        rows, scope = top_combinations(data, MODEL_COLUMNS)
         return {**data.model_dump(), 'rows': rows, 'selection': scope}
 
     def test_aggregated_and_full_requests_select_identical_data(self):
         payload = self.payload()
         data = AdviceRequest.model_validate(payload)
-        rows, scope = top_model_combinations(data, MODEL_COLUMNS)
+        rows, scope = top_combinations(data, MODEL_COLUMNS)
         self.assertEqual(rows, payload['rows'])
         self.assertEqual(scope, payload['selection'])
         self.assertEqual(len(rows), 100)
@@ -37,11 +36,10 @@ class AdviceSelectionTests(unittest.IsolatedAsyncioTestCase):
             rows=[{'excel_row': i+2, 'values': ['note', f'M{i}', 'paint', 'enamel'] + ['x']*6,
                    'count': 4000} for i in range(100)],
             selection={'mode': 'uppercase_top_combinations',
-                       'group_column_ids': ['declared', 'trade', 'model'],
+                       'group_column_ids': [c['column_id'] for c in columns],
                        'total_rows': 400000, 'total_combinations': 100,
-                       'selected_combinations': 100, 'represented_rows': 400000,
-                       'additional_values': 'first_row_example_only'})
-        rows, _ = top_model_combinations(data, columns)
+                       'selected_combinations': 100, 'represented_rows': 400000})
+        rows, _ = top_combinations(data, columns)
         self.assertEqual(sum(row['count'] for row in rows), 400000)
         self.assertEqual(len(rows)*len(columns), 1000)
 
@@ -92,15 +90,9 @@ class AdviceSelectionTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ValidationError):
                     AdviceRequest.model_validate(payload)
 
-    async def test_wrong_roles_and_counterparty_summary_rejected_before_llm(self):
+    def test_summary_must_use_exactly_the_requested_columns(self):
         payload = self.payload()
-        payload['selection']['group_column_ids'] = ['extra', 'trade', 'model']
-        data = AdviceRequest.model_validate(payload)
-        with self.assertRaisesRegex(ValueError, '집계 기준'):
-            top_model_combinations(data, MODEL_COLUMNS)
-        model = SimpleNamespace(ainvoke=AsyncMock())
-        with self.assertRaisesRegex(ValueError, '모델규격 정제'):
-            await generate_advice(SimpleNamespace(advice_model=model, recommendation_prompt='test'),
-                '조언', {'task_type': 'counterparty_cleanup', 'columns': MODEL_COLUMNS},
-                AdviceRequest.model_validate(self.payload()))
-        model.ainvoke.assert_not_called()
+        for ids in [['extra', 'trade', 'model'], list(reversed(payload['column_ids']))]:
+            payload['selection']['group_column_ids'] = ids
+            with self.assertRaises(ValidationError):
+                AdviceRequest.model_validate(payload)

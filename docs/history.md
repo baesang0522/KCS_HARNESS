@@ -132,7 +132,7 @@
 - `services/formula/service.py`: 수식 작업 생성·조회, 계획 진행 상태, 승인·완료·불확실 상태 관리.
 - `services/recommendation/selection.py`: 대문자 기준 조합 집계·빈도 선정.
 - `services/recommendation/model_io.py`: 입력 예산·분할, 모델 호출, 구조화 응답 검증.
-- `services/recommendation/analysis.py`: 상위 조합 일괄 분석·제안 전체 일괄 검증과 최종 의견 작성. 해외거래처는 전체 행을 분할 검토·통합.
+- `services/recommendation/analysis.py`: 작업 종류와 관계없이 지정 열 조합의 빈도 상위 100개 분석·분할·종합·근거 검증과 최종 의견 작성.
 - `services/recommendation/service.py`: 대화 요청과 분석 연결, 작업 문맥 검증, 오류 처리.
 - `repositories/`: 대화 저장소. `runtime.py`, `models/`: 모델 연결.
 

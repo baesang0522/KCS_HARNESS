@@ -278,12 +278,12 @@ test('unreflected review edits block both new chat requests and a pending retry 
     assert.match(h.node('conversation').textContent,/수정 내용 반영/);assert.equal(h.chat.isBusy(),false);
 });
 
-test('chat advice uses server-selected subject without changing the workspace subject',async()=>{
- const h=await setup();h.context.task_type='investigation';h.context.advice_subject='company';let subject;
- h.workspace.readRecommendation=async(ids,expected)=>{subject=expected.advice_subject;return {rows:[],column_ids:ids};};
- h.reply=async url=>url==='/chat'?{ui_action:{type:'analyze_data',column_ids:['model'],advice_subject:'model'}}:{answer:'모델 의견',ui_action:null};
+test('chat advice uses server-selected columns without changing workspace targets',async()=>{
+ const h=await setup();h.context.target_column_ids=['trade'];let selected;
+ h.workspace.readRecommendation=async(ids)=>{selected=ids;return {rows:[],column_ids:ids};};
+ h.reply=async url=>url==='/chat'?{ui_action:{type:'analyze_data',column_ids:['model']}}:{answer:'모델 의견',ui_action:null};
  h.node('message').value='모델 정제 의견';await h.chat.sendMessage();
- assert.equal(subject,'model');assert.equal(h.context.advice_subject,'company');
+ assert.deepEqual(Array.from(selected),['model']);assert.deepEqual(h.context.target_column_ids,['trade']);
 });
 
 test('new investigation waits for conversation creation and preserves current UI if creation fails',async()=>{

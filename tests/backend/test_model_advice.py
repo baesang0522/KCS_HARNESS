@@ -12,7 +12,7 @@ from services.chat.service import process_chat
 from services.errors import MODEL_RESPONSE_ERROR, ModelProcessingError
 from services.recommendation.analysis import generate_advice
 from models.structured import ask, batches, byte_size
-from services.recommendation.selection import top_model_combinations
+from services.recommendation.selection import top_combinations
 from services.recommendation.schemas import AdviceRequest, Review
 from services.recommendation.service import resolve_advice_columns
 from services.workspace import resolve_columns
@@ -34,29 +34,29 @@ def model_data(values):
 
 
 class ModelAdviceTests(unittest.IsolatedAsyncioTestCase):
-    def test_uppercase_grouping_uses_three_roles_and_preserves_originals(self):
+    def test_uppercase_grouping_uses_all_selected_columns_and_preserves_originals(self):
         data = model_data([
             ['first', 'ab123', 'paint', 'enamel'],
-            ['different', 'AB123', 'PAINT', 'ENAMEL'],
+            ['FIRST', 'AB123', 'PAINT', 'ENAMEL'],
             ['third', ' AB123', 'paint', 'enamel'],
             ['fourth', 'ab123', 'other', 'enamel'],
             ['fifth', 'ab123', 'paint', 'other'],
             ['', '', '', ''],
         ])
         original = data.model_dump()
-        rows, scope = top_model_combinations(data, MODEL_COLUMNS)
+        rows, scope = top_combinations(data, MODEL_COLUMNS)
         self.assertEqual(len(rows), 5)
         self.assertEqual(rows[0], {'excel_row': 2, 'count': 2,
                                   'values': ['FIRST', 'AB123', 'PAINT', 'ENAMEL']})
         self.assertEqual(scope['represented_rows'], 6)
         self.assertEqual(scope['total_combinations'], 5)
-        self.assertEqual(scope['group_column_ids'], ['declared', 'trade', 'model'])
+        self.assertEqual(scope['group_column_ids'], ['extra', 'model', 'declared', 'trade'])
         self.assertEqual(data.model_dump(), original)
 
     def test_top_100_frequency_and_stable_ties(self):
         values = [['note', f'AB{i}', 'paint', 'enamel'] for i in range(502)]
-        values.extend([['different', 'ab501', 'PAINT', 'ENAMEL']] * 3)
-        rows, scope = top_model_combinations(model_data(values), MODEL_COLUMNS)
+        values.extend([['NOTE', 'ab501', 'PAINT', 'ENAMEL']] * 3)
+        rows, scope = top_combinations(model_data(values), MODEL_COLUMNS)
         self.assertEqual(len(rows), 100)
         self.assertEqual(rows[0]['values'][1], 'AB501')
         self.assertEqual(rows[0]['count'], 4)
@@ -65,15 +65,15 @@ class ModelAdviceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(scope['represented_rows'], 103)
         self.assertEqual(scope['total_rows'], 505)
 
-    def test_advice_adds_grouping_keys_without_changing_other_column_selection(self):
+    def test_advice_does_not_change_requested_columns(self):
         workspace = {'task_type': 'model_normalization', 'columns': MODEL_COLUMNS}
         selected = ['extra']
         self.assertEqual(resolve_advice_columns(workspace, selected),
-                         ['extra', 'declared', 'trade', 'model'])
+                         ['extra'])
         self.assertEqual(resolve_columns(workspace, selected), ['extra'])
         self.assertEqual(selected, ['extra'])
         with self.assertRaises(ValueError):
-            top_model_combinations(model_data([['x', 'a1', 'p', 't']]), MODEL_COLUMNS[:2])
+            top_combinations(model_data([['x', 'a1', 'p', 't']]), MODEL_COLUMNS[:2])
 
     async def test_model_advice_only_sends_top_100_uppercase_combinations(self):
         requests = []
@@ -91,9 +91,9 @@ class ModelAdviceTests(unittest.IsolatedAsyncioTestCase):
             return AIMessage(content=json.dumps(reply, ensure_ascii=False))
 
         values = [['note', f'ab{i}', 'paint', 'enamel'] for i in range(502)]
-        values.extend([['different', 'AB501', 'PAINT', 'ENAMEL']] * 3)
+        values.extend([['NOTE', 'AB501', 'PAINT', 'ENAMEL']] * 3)
         data = model_data(values)
-        expected, scope = top_model_combinations(data, MODEL_COLUMNS)
+        expected, scope = top_combinations(data, MODEL_COLUMNS)
         result = await generate_advice(SimpleNamespace(
             advice_model=SimpleNamespace(ainvoke=invoke), recommendation_prompt='test'),
             '정제 의견', {'task_type': 'model_normalization', 'columns': MODEL_COLUMNS}, data)
@@ -172,7 +172,7 @@ class ModelAdviceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, '토큰 한도'):
             await ask(model, 'test', 'scan', {}, Review)
 
-    async def test_counterparty_advice_scans_every_row_once_then_merges(self):
+    async def test_counterparty_advice_selects_top_100_before_scan(self):
         requests = []
 
         async def invoke(messages):
@@ -201,15 +201,15 @@ class ModelAdviceTests(unittest.IsolatedAsyncioTestCase):
             advice_model=SimpleNamespace(ainvoke=invoke), recommendation_prompt='test'),
             '전체 데이터 정제 의견', workspace, data)
         scans = [r for r in requests if r['stage'] == 'scan']
-        self.assertEqual([len(r['rows']) for r in scans], [100, 100, 52])
+        self.assertEqual([len(r['rows']) for r in scans], [100])
         received = {row['excel_row']: row for r in scans for row in r['rows']}
-        self.assertEqual(received, {row['excel_row']: row for row in rows})
+        self.assertEqual(received, {row['excel_row']: {**row, 'count': 1} for row in rows[:100]})
         self.assertTrue(all(r['columns'] == workspace['columns'] for r in scans))
         self.assertNotIn('plan', [r['stage'] for r in requests])
         self.assertEqual(sum(r['stage'] == 'verify' for r in requests), 1)
-        self.assertIn('merge', [r['stage'] for r in requests])
+        self.assertNotIn('merge', [r['stage'] for r in requests])
         self.assertIn('verify', [r['stage'] for r in requests])
-        self.assertIn('전체 250행', result)
+        self.assertIn('분석 범위 250행', result)
 
 
 if __name__ == '__main__':

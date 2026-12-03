@@ -1,4 +1,3 @@
-from services.errors import SHARED_MESSAGES
 import asyncio
 import hashlib
 import logging
@@ -6,37 +5,22 @@ import logging
 from services.errors import ConflictError, ModelProcessingError, NotFoundError
 from services.recommendation.analysis import generate_advice
 from models.structured import dumps
-from services.recommendation.selection import MODEL_GROUP_ROLES
 from services.recommendation.schemas import AdviceRequest
 from services.workspace import resolve_columns
 
 
-def resolve_advice_subject(workspace: dict | None, ids: list[str] | None = None, subject: str | None = None) -> str | None:
-    resolve_columns(workspace, ids)
-    if workspace["task_type"] != "investigation":
-        return "model" if workspace["task_type"] == "model_normalization" else "company"
-    if subject is not None:
-        if subject not in {"model", "company"}:
-            raise ValueError("분석 주제가 올바르지 않습니다.")
-        return subject
-    selected = ids if ids is not None else workspace.get("target_column_ids", [])
-    roles = {column.get("role") for column in workspace["columns"] if str(column["column_id"]) in selected}
-    model = bool(roles & set(MODEL_GROUP_ROLES))
-    company = bool(roles & {"company_name", "party_code", "country_code"})
-    return ("model" if model else "company") if model != company else None
-
-
 def resolve_advice_columns(workspace: dict | None, ids: list[str] | None) -> list[str]:
-    selected = list(resolve_columns(workspace, ids))
-    if workspace["task_type"] == "model_normalization" or (workspace["task_type"] == "investigation" and workspace.get("advice_subject") == "model"):
-        for role in MODEL_GROUP_ROLES:
-            columns = [column for column in workspace["columns"] if column.get("role") == role]
-            if len(columns) != 1:
-                raise ValueError(SHARED_MESSAGES["ADVICE_GROUP_COLUMNS_REQUIRED"])
-            column_id = str(columns[0]["column_id"])
-            if column_id not in selected:
-                selected.append(column_id)
-    return selected
+    if not workspace:
+        return resolve_columns(workspace, ids)
+    columns = [column for column in workspace["columns"]
+               if workspace.get("source_row_column_id") is None or
+               str(column["column_id"]) != str(workspace["source_row_column_id"])]
+    known = {str(column["column_id"]) for column in columns}
+    if ids is not None:
+        invalid = [key for key in ids if key not in known]
+        if invalid:
+            raise ValueError(f"다음 열을 현재 작업 시트에서 찾을 수 없습니다: {', '.join(invalid)}. 해당 열의 이름을 확인해 주세요.")
+    return list(resolve_columns({**workspace, "columns": columns}, ids))
 
 
 async def process_recommendation(
@@ -82,11 +66,17 @@ async def process_recommendation(
                     "요청한 작업 표와 전달된 작업 표가 다릅니다."
                 )
 
+            if workspace.get("row_start") is not None and (
+                payload.row_start != workspace["row_start"] or
+                (payload.range_row_count if payload.sparse else payload.row_count) != workspace["row_count"]
+            ):
+                raise ConflictError("요청한 분석 행 범위와 전달된 범위가 다릅니다.")
+
             try:
                 answer = await generate_advice(
                     runtime,
                     turn.question,
-                    {**workspace, "advice_subject": action.get("advice_subject") or workspace.get("advice_subject")},
+                    workspace,
                     payload,
                     progress=lambda message: setattr(turn, "recommendation_progress", message),
                 )

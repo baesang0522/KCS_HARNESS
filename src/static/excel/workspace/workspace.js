@@ -215,7 +215,6 @@
                 var next = await window.workspaceCopy.create(source, creationName, function (done, total, phase) { ui.status((phase || "작업표 복사") + " · " + done + "/" + total + "행"); });
                 workspace = next; target = next.target; lastResults = []; finalized = null; lastFormula = null;
                 var defaultRole = type === "model_normalization" ? "model_spec" : "company_name";
-                if (type === "investigation") workspace.advice_subject = "company";
                 display(workspace.columns.filter(function (c) {
                     return c.role === defaultRole;
                 }).map(function (c) {
@@ -532,7 +531,7 @@
                 return {workspace_id: workspace.workspace_id, pending_operation: operations.pending(),
                     selection_stages: window.workspaceActions.stageSummaries(workspace),
                     review_required_column_ids: dependencies.required(workspace),
-                    row_filter: workspace.row_filter || null, advice_subject: workspace.advice_subject || (workspace.task_type === "model_normalization" ? "model" : "company"),
+                    row_filter: workspace.row_filter || null,
                     task_type: workspace.task_type, worksheet_id: workspace.worksheet_id,
                     table_id: String(workspace.table_id), sheet_name: workspace.sheet_name, row_count: target.row_count, row_start: target.row_start,
                     columns: workspace.columns.map(function (c) { return {column_id: String(c.column_id), header: c.header,
@@ -546,6 +545,9 @@
                 if (check) check();
                 if (!workspace || !expected) throw new Error(window.errorMessages.WORKSPACE_REQUIRED);
                 await refresh();
+                if (expected.row_start !== target.row_start || expected.row_count !== target.row_count) {
+                    throw new Error("분석 행 범위가 바뀌었습니다. 다시 요청하세요.");
+                }
                 return window.readRecommendation(workspace, columnIds, expected, progress, check);
             },
             // openGroups: openGroups, // 묶음 검토 보류(2026-11-18): 재사용 여부 검토 후 불필요하면 삭제. 기존 저장 정보는 보존.

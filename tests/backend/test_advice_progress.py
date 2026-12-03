@@ -75,12 +75,15 @@ class AdviceBatchTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(stage=stage), self.assertRaises(ValueError):
                 await self.run_advice(SimpleNamespace(ainvoke=AsyncMock(side_effect=replies)))
 
-    async def test_oversized_top_100_fails_without_splitting_or_model_call(self):
-        model = SimpleNamespace(ainvoke=AsyncMock())
-        data = model_data([['가' * 500, f'M{i}', 'paint', 'enamel'] for i in range(100)])
-        with self.assertRaisesRegex(ValueError, '한 번에 보낼 수 있는 입력 크기'):
-            await self.run_advice(model, data)
-        model.ainvoke.assert_not_called()
+    async def test_oversized_top_100_splits_without_omitting_combinations(self):
+        requests = []
+        async def invoke(messages):
+            requests.append(json.loads(messages[-1].content))
+            return AIMessage(content='{"findings":[]}')
+        data = model_data([['가' * 500, f'M{i}', 'paint', 'enamel'] for i in range(101)])
+        await self.run_advice(SimpleNamespace(ainvoke=invoke), data)
+        self.assertGreater(len(requests), 1)
+        self.assertEqual([row['excel_row'] for part in requests for row in part['rows']], list(range(2, 102)))
 
 
 class AdviceProgressTests(unittest.IsolatedAsyncioTestCase):
@@ -150,6 +153,15 @@ class AdviceProgressTests(unittest.IsolatedAsyncioTestCase):
         finally:
             running.cancel()
             await asyncio.gather(running, return_exceptions=True)
+
+    async def test_changed_row_extent_is_rejected_before_model_call(self):
+        self.turn.request_context.update(row_start=1, row_count=2)
+        model = AsyncMock(side_effect=AssertionError('must not analyze a different range'))
+        self.model(model)
+        response = await self.client.post('/chat/recommendation', json=self.payload)
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIn('행 범위', response.text)
+        model.assert_not_called()
 
     async def test_failure_and_unknown_requests_have_correct_status(self):
         self.model(AsyncMock(side_effect=ValueError('입력 크기 초과')))

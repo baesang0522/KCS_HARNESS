@@ -424,7 +424,6 @@ class WorkspaceContext(StrictModel):
     columns: list[WorkspaceColumn] = Field(min_length=1, max_length=200)
     row_filter: RowScope | None = None
     review_required_column_ids: list[ColumnId] = Field(default_factory=list, max_length=200)
-    advice_subject: Literal["model", "company"] = "company"
     target_column_ids: list[ColumnId] = Field(default_factory=list, max_length=20)
     last_result_column_ids: list[ColumnId] = Field(default_factory=list, max_length=100)
     sample_rows: list[SampleRow] = Field(default_factory=list, max_length=10)
