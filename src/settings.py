@@ -12,6 +12,7 @@ class LLMSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     provider: Literal["openai_compatible", "codex_cli"]
+    reasoning_effort: Literal["none", "low", "medium", "high", "xhigh", "max"] | None = None
     base_url:str = ""
     model:str
 
@@ -26,16 +27,16 @@ class LLMSettings(BaseModel):
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    environment: Literal["external", "external-sj", "internal"]
+    environment: Literal["external-codex", "external", "external-sj", "internal"]
     llm: LLMSettings
 
 
 def load_settings() -> Settings:
     environment = os.environ.get("KCS_ENV", "").strip().lower()
 
-    if environment not in {"external", "external-sj", "internal"}:
+    if environment not in {"external-codex", "external", "external-sj", "internal"}:
         raise ValueError(
-            "KCS_ENV를 external, external-sj 또는 internal로 지정하세요."
+            "KCS_ENV를 external-codex, external, external-sj 또는 internal로 지정하세요."
         )
 
     with CONFIG_PATH.open(mode="r", encoding="utf-8") as config_file:

@@ -14,9 +14,13 @@ done
 
 # 사용자가 별도로 설치한 패키지는 유지한다.
 uv sync --locked --inexact
-export KCS_ENV=external
+export KCS_ENV="${KCS_ENV:-external-codex}"
+if [[ "$KCS_ENV" == "external-codex" ]] && ! command -v codex >/dev/null 2>&1; then
+    printf 'Codex CLI를 설치하고 codex login으로 로그인해줘.\n' >&2
+    exit 1
+fi
 
-printf '\n외부용 서버 시작 (로컬 llama.cpp 연결: http://127.0.0.1:9931/v1)\n'
+printf '\n외부용 서버 시작 (환경: %s)\n' "$KCS_ENV"
 printf '화면: http://localhost:8000/static/excel/taskpane-current.html\n'
 printf 'API: http://localhost:8000/docs\n'
 printf '종료: Ctrl+C / \n\n'

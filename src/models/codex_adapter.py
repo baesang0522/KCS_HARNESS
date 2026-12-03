@@ -17,9 +17,10 @@ OUTPUT_SCHEMA = {
 }
 
 class CodexModel:
-    def __init__(self, model:str, timeout_seconds: float = 120):
+    def __init__(self, model:str, timeout_seconds: float = 120, reasoning_effort: str | None = None):
         self.model = model
         self.timeout_seconds = timeout_seconds
+        self.reasoning_effort = reasoning_effort
 
     def bind_tools(self, tools, *, tool_choice="required", parallel_tool_calls=False):
         if tool_choice != "required" or parallel_tool_calls:
@@ -107,6 +108,8 @@ class CodexModel:
                 "codex",
                 "exec",
                 "--model", self.model,
+                *(["-c", f'model_reasoning_effort="{self.reasoning_effort}"']
+                  if self.reasoning_effort is not None else []),
                 "--skip-git-repo-check",
                 "--ephemeral",
                 "--sandbox", "read-only",
