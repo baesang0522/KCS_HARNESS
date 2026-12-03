@@ -282,8 +282,10 @@
                 var sheet = context.workbook.worksheets.getItem(selection.worksheet_id);
                 var target = sheet.getRange(snapshot.target_range);
                 target.load("rowIndex,columnIndex,rowCount,columnCount");
+                var formulas = target.getSpecialCellsOrNullObject("Formulas");
                 await context.sync();
                 if (formulaTargetOverlaps(target, selection)) throw new Error("결과 범위가 원본 선택 범위와 겹칩니다.");
+                if (!formulas.isNullObject) throw new Error("결과 열에 수식이 있어. 값으로 변환한 뒤 다시 요청해줘.");
                 for (var offset = 0; offset < target.rowCount; offset += batchSize) {
                     var part = sheet.getRangeByIndexes(target.rowIndex + offset, target.columnIndex,
                         Math.min(batchSize, target.rowCount - offset), 1);
