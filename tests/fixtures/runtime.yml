@@ -1,5 +1,10 @@
 # Synthetic startup settings; no credentials or running model server required.
 environments:
+  external-codex:
+    llm:
+      provider: codex_cli
+      model: test-codex-model
+      reasoning_effort: none
   external:
     llm:
       provider: openai_compatible

@@ -1,4 +1,11 @@
 environments:
+  external-codex:
+    llm:
+      provider: codex_cli
+      model: gpt-5.6-sol
+      reasoning_effort: none
+      timeout_seconds: 120
+
   external:
     llm:
       provider: openai_compatible

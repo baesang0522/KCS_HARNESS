@@ -50,6 +50,7 @@ def create_runtime() -> CustomsHarness:
         model = CodexModel(
             model=settings.llm.model,
             timeout_seconds=settings.llm.timeout_seconds,
+            reasoning_effort=settings.llm.reasoning_effort,
         )
         advice_model = model
     else:

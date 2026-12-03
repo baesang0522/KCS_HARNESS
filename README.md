@@ -12,20 +12,26 @@ Excel 추가 기능에서 원본 데이터를 작업표로 가져와 정제·비
 
 ## 실행
 
-Python 3.12 이상, `uv`가 필요하다. 외부 환경은 로컬 llama.cpp 서버(`http://127.0.0.1:9931/v1`)를 사용하므로 모델 서버를 먼저 실행한다. 프로젝트 루트에서:
+Python 3.12 이상, `uv`, Codex CLI가 필요하다. `codex login`으로 ChatGPT에 로그인한 뒤 프로젝트 루트에서 실행한다:
 
 ```sh
 ./start-external.sh
 ```
 
-실행 파일은 잠금 파일 기준으로 의존성을 준비하고 `KCS_ENV=external`, 단일 프로세스로 서버를 시작한다.
+실행 파일은 잠금 파일 기준으로 의존성을 준비하고 기본 `KCS_ENV=external-codex`, 단일 프로세스로 서버를 시작한다. 개발용 모델은 `gpt-5.6-sol`, 추론 설정은 `none`이다. `src/config.yml`의 `environments.external-codex.llm`에서 설정하며 개인 Codex CLI의 전역 모델 설정은 바꾸지 않는다.
+
+누적 변경을 Gemma4 12B로 검증할 때는 기존 로컬 llama.cpp 서버를 실행하고 환경을 명시한다:
+
+```sh
+KCS_ENV=external ./start-external.sh
+```
 
 `external`은 내부망과 같은 llama.cpp 어댑터와 추론 옵션을 사용한다. 연결 주소·모델명은 `src/config.yml`의 `environments.external.llm`에서 설정한다. 모델명 기본값은 `gemma4-12b`이며 서버가 모델 ID를 검증하는 경우 `/v1/models`에 표시되는 ID와 맞춘다. `external-sj`의 OpenAI 연결과 `internal` 설정은 별도로 유지한다.
 
 - 화면: [Excel 작업창](http://localhost:8000/static/excel/taskpane-current.html)
 - API: [API 문서](http://localhost:8000/docs)
 - 종료: `Ctrl+C`
-- 환경 선택·모델 연결: `src/settings.py`, `src/config.yml`, `src/runtime.py`. `KCS_ENV`로 `internal` 또는 `external`을 선택한다.
+- 환경 선택·모델 연결: `src/settings.py`, `src/config.yml`, `src/runtime.py`. `KCS_ENV`로 `external-codex`, `external`, `external-sj`, `internal`을 선택한다.
 
 대화·문서·조사·실행 기록은 서버 메모리에 있다. 서버 재시작 시 사라지며 여러 프로세스에 공유되지 않으므로 `--workers 1`을 유지한다. Excel에 기록된 값과 통합문서 작업 정보는 별도로 남는다.
 
@@ -48,7 +54,7 @@ node --test tests/frontend/*.cjs
 
 [CI와 로컬 업무 데이터 검증](docs/testing.md)은 자동 테스트의 입력·파일 의존성, GitHub 검사 결과 확인 방법과 실제 Excel·PDF를 사용하는 로컬 검증 절차를 구분해 설명한다.
 
-`scripts/evaluate_routing.py`, `scripts/evaluate_agent.py`는 설정된 **실제 모델을 호출**하는 합성 데이터 점검이다. 실제 Excel 파일은 읽거나 수정하지 않는다. 실행 환경에 맞춰 `PYTHONPATH=src KCS_ENV=external .venv/bin/python scripts/evaluate_agent.py`처럼 실행한다. 라우팅 평가의 도움 카드 사례는 보류된 흐름을 포함하므로 현재 기능 지원 판정과 구분한다.
+`scripts/evaluate_routing.py`, `scripts/evaluate_agent.py`는 설정된 **실제 모델을 호출**하는 합성 데이터 점검이다. 실제 Excel 파일은 읽거나 수정하지 않는다. 평소에는 `PYTHONPATH=src KCS_ENV=external-codex .venv/bin/python scripts/evaluate_agent.py`, Gemma 누적 검증에는 `PYTHONPATH=src KCS_ENV=external .venv/bin/python scripts/evaluate_agent.py`로 실행한다. 이 스크립트 한 개의 통과를 누적 변경 전체 검증으로 보지 않는다. 라우팅 평가의 도움 카드 사례는 보류된 흐름을 포함하므로 현재 기능 지원 판정과 구분한다.
 
 ## 디버깅 로그
 

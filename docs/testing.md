@@ -30,6 +30,31 @@ PR의 Checks 또는 저장소 Actions에서 최신 커밋의 두 job과 테스�
 
 CI에는 업무용 파일·개인정보·비밀 설정·API 키를 추가하지 않는다. 모델 서버를 실행하거나 실제 Excel을 설치하지 않으며, 업무 데이터나 로그를 artifact로 업로드하는 단계도 없다. 이후 로컬 업무 파일을 요구하는 테스트가 생기면 해당 테스트·파일 의존성과 필요한 조치를 보고한다. 파일을 올리거나 테스트를 조용히 삭제·건너뛰어 통과시키지 않는다.
 
+## 개발용 Codex와 Gemma 누적 검증
+
+평소 개발·반복 확인은 `external-codex`의 `gpt-5.6-sol`을 사용한다. 추론 설정 `none`은 이 앱의 Codex 호출에만 적용한다. 기존 `external`의 Gemma4 12B 연결과 내부 설정은 보존한다. 프로필은 `src/settings.py`의 `load_settings()`에서 선택하고, `src/runtime.py`의 `create_runtime()`은 provider에 따라 `CodexModel` 또는 기존 llama.cpp 어댑터를 생성한다.
+
+사용자가 **“이때까지 변경점 전부 테스트해보자”** 또는 같은 의미로 요청하면 다음 절차로 Gemma 누적 검증을 수행한다.
+
+1. 마지막 Gemma 검증 기록의 커밋과 현재 코드·미커밋 변경을 대조해 변경 목록을 만든다. 기록이 없으면 현재 기능과 누적 변경을 기준으로 검증 범위를 정하고 기준 미확인을 보고한다.
+2. 로컬 llama.cpp의 Gemma4 12B 모델 ID와 연결 상태를 확인한다. 연결이 안 되면 중단 사유를 보고하며 Codex로 몰래 대체하지 않는다.
+3. 모델 없이 실행하는 전체 백엔드·프론트엔드 회귀 테스트와, 변경별로 필요한 Gemma 실모델 시나리오를 수행한다. 입력, 기대한 도구·인자·결과, 실제 결과·실패·미검증을 구분한다. 기존 합성 평가 스크립트만으로 모든 기능을 검증했다고 기록하지 않는다.
+4. 실제 Excel·PDF 동작이 관련된 변경은 아래 업무 데이터 검증 절차도 수행한다. 준비되지 않은 데이터나 실행 환경 때문에 못 한 항목은 미검증으로 남긴다.
+5. 검증 커밋, 미커밋 변경 유무, 모델 ID·설정, 변경별 결과와 미검증을 로컬 `reports/analysis/`에 기록해 다음 누적 검증의 기준으로 삼는다. 업무 데이터·원문 로그는 공유하지 않는다.
+
+```sh
+# 개발 중 실제 Codex 호출을 사용하는 합성 평가
+PYTHONPATH=src KCS_ENV=external-codex .venv/bin/python scripts/evaluate_agent.py
+
+# 누적 검증 시 실제 Gemma 호출을 사용하는 합성 평가
+PYTHONPATH=src KCS_ENV=external .venv/bin/python scripts/evaluate_agent.py
+
+# Gemma 연결로 앱을 실행해 Excel에서 확인
+KCS_ENV=external ./start-external.sh
+```
+
+기존 서버를 재시작하면 메모리의 대화·작업이 사라지므로 진행 중 작업을 먼저 확인한다. 검증 후 평소 개발은 `KCS_ENV=external-codex ./start-external.sh`로 돌아간다. Codex 통과는 Gemma나 내부 모델의 통과가 아니며, 내부 반영 전 실제 내부 모델 검증은 별도로 남는다. 위 요청은 개발 Agent에게 하는 운영 지시이고 앱 채팅의 명령을 추가하는 변경은 아니다.
+
 ## 로컬 자동 테스트와 업무 데이터 검증
 
 Worktree 루트에서 CI와 같은 자동 테스트를 실행할 수 있다.
