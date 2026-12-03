@@ -9,7 +9,7 @@ Issue 선택 → Coder 전용 브랜치·Worktree → 구현·테스트 → 사�
   → Reviewer가 최신 SHA의 CI 통과 확인 → 조건 재확인·병합
 ```
 
-2026-11-30 [PR #59](https://github.com/baesang0522/KCS_HARNESS/pull/59)가 `main`에 반영돼 [CI 워크플로](../.github/workflows/ci.yml)가 PR 생성·재개·커밋 업데이트와 `main` push에서 `Backend tests`·`Frontend tests`를 실행한다. `main`에는 백엔드·프론트엔드 CI 통과와 최신 기준 브랜치 반영을 요구하는 브랜치 보호가 설정돼 있다. GitHub Approve는 필수가 아니다. Issue·PR 기반 자동 실행은 [로컬 실행기](local-agent.md)로 구축 중이며, 실제 운영 검증 전까지 7번은 미완료로 관리한다. 자동 병합은 아직 미구축이다. 아래는 사용자가 각 채팅에 요청하고 결과를 전달하는 수동 절차다. CI와 실제 업무 데이터 검증의 범위는 [검증 안내](testing.md)를 따른다. 다른 PR의 성공이나 이전 SHA의 성공으로 현재 PR의 최신 SHA 검사를 대신하지 않는다.
+2026-11-30 [PR #59](https://github.com/baesang0522/KCS_HARNESS/pull/59)가 `main`에 반영돼 [CI 워크플로](../.github/workflows/ci.yml)가 PR 생성·재개·커밋 업데이트와 `main` push에서 `Backend tests`·`Frontend tests`를 실행한다. `main`에는 백엔드·프론트엔드 CI 통과와 최신 기준 브랜치 반영을 요구하는 브랜치 보호가 설정돼 있다. GitHub Approve는 필수가 아니다. Issue·PR 기반 자동 실행과 조건부 자동 병합은 별도 [공통 로컬 실행기](local-agent.md)가 담당한다. 실제 Issue → PR → 독립 리뷰 실행을 확인했고, [PR #67](https://github.com/baesang0522/KCS_HARNESS/pull/67)에서 최신 CI 확인·병합·정리 재개까지 검증했다. 당시 정리는 기존 Worktree의 무시 파일 때문에 보류됐으며, 재생성 가능한 환경·캐시를 확인해 제거한 후 완료했다. 리뷰 지적의 자동 수정 반복은 지원하지 않는다. 아래는 사용자가 각 채팅에 요청하고 결과를 전달하는 수동 절차다. CI와 실제 업무 데이터 검증의 범위는 [검증 안내](testing.md)를 따른다. 다른 PR의 성공이나 이전 SHA의 성공으로 현재 PR의 최신 SHA 검사를 대신하지 않는다.
 
 ## 1. 준비와 역할 분리
 
