@@ -4,7 +4,7 @@ import re
 from langchain_core.messages import AIMessage, HumanMessage
 
 from agents.request_router import RequestDecision, route_request
-from services.recommendation.service import resolve_advice_columns, resolve_advice_subject
+from services.recommendation.service import resolve_advice_columns
 from repositories.conversation_repository import StoredTurn
 from services.errors import MODEL_RESPONSE_ERROR, ConflictError, ModelProcessingError
 from services.investigation.service import investigation_context
@@ -103,7 +103,7 @@ def decision_action(decision, workspace):
     elif decision.intent == "investigation":
         action = {"type": "open_investigation"}
     elif decision.intent == "recommendation":
-        action = {"type": "analyze_data", "column_ids": decision.analysis_column_ids, "advice_subject": decision.advice_subject}
+        action = {"type": "analyze_data", "column_ids": decision.analysis_column_ids}
     return action, answer
 
 
@@ -130,15 +130,11 @@ async def process_chat(*, runtime, repository, formula_jobs: dict, operation_job
             if direct_advice and not workspace:
                 decision = RequestDecision(intent="clarify", answer="먼저 분석할 작업 시트를 준비해 주세요.")
             elif direct_advice:
-                subject = resolve_advice_subject(workspace)
-                if subject is None:
-                    decision = RequestDecision(intent="clarify", answer="기업·거래처와 모델규격 중 어느 쪽의 AI 의견이 필요한가요?")
-                else:
-                    decision = RequestDecision(
-                        intent="recommendation", advice_subject=subject,
-                        analysis_column_ids=resolve_advice_columns({**workspace, "advice_subject": subject}, None),
-                        answer="대상 열의 전체 데이터를 읽어 조언을 준비하겠습니다.",
-                    )
+                decision = RequestDecision(
+                    intent="recommendation",
+                    analysis_column_ids=resolve_advice_columns(workspace, None),
+                    answer="대상 열의 전체 데이터를 읽어 조언을 준비하겠습니다.",
+                )
             else:
                 messages = []
                 for turn in conversation.turns[-10:]:

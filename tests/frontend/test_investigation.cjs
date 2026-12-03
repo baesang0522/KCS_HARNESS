@@ -154,7 +154,7 @@ test('source import stays disabled for an empty list after busy state changes; h
     ui.setup();assert.equal(node('work-import').hidden,true);
 });
 
-test('company advice and model frequency selection both exclude nonmatching rows',async()=>{
+test('advice in every task type excludes nonmatching rows',async()=>{
     const h=createInvestigationHost();h.load('recommendation/recommendation_sheet.js');h.load('recommendation/recommendation.js');
     const f=h.workspace(['id','품명','거래품명','모델규격','선정'],[
         [1,'P','T','AB1','Y'],[2,'EXCLUDED','EXCLUDED','XX1','N'],[3,'p','t','ab1','Y'],[4,'Q','U','CD2','Y']]);
@@ -162,9 +162,9 @@ test('company advice and model frequency selection both exclude nonmatching rows
     f.work.row_filter={column_id:f.work.columns[3].column_id,operator:'equals',value:'Y'};
     const ids=f.work.columns.slice(0,3).map(c=>c.column_id);
     let result=await h.window.readRecommendation(f.work,ids,structuredClone(f.work),noop,noop);
-    assert.deepEqual(Array.from(result.rows,r=>r.excel_row),[2,4,5]);
+    assert.deepEqual(Array.from(result.rows,r=>r.excel_row),[2,5]);
     assert.equal(result.row_count,3);assert.equal(result.range_row_count,4);assert.equal(result.sparse,true);
-    f.work.advice_subject='model';
+    f.work.task_type='model_normalization';
     result=await h.window.readRecommendation(f.work,ids,structuredClone(f.work),noop,noop);
     assert.equal(result.selection.total_rows,3);assert.equal(result.selection.total_combinations,2);
     assert.deepEqual(Array.from(result.rows,r=>[r.excel_row,r.count,r.values[2]]),[[2,2,'AB1'],[5,1,'CD2']]);

@@ -4,7 +4,7 @@ from typing import Literal
 from langchain_core.tools import tool
 from services.operations.schemas import Operation, Rule, RowFilter, FilterGroup, ScopeRequest
 from services.formula.schemas import FormulaOutput
-from services.recommendation.service import resolve_advice_columns, resolve_advice_subject
+from services.recommendation.service import resolve_advice_columns
 from services.workspace import resolve_columns
 
 def build_workspace_tools(task_context: dict):
@@ -118,20 +118,17 @@ def build_workspace_tools(task_context: dict):
 
 
     @tool
-    def recommend_preprocessing(
-            column_ids: list[str] | None = None,
-            subject: Literal["company", "model"] | None = None,
-    ) -> dict:
-        """명시적인 AI 의견 요청. 기업/거래처는 company, 모델규격/품명은 model.
-        사용자가 주제를 명시하면 subject에 전달하고, 미지정이면 대상 열의 역할로 판단한다."""
-        subject = resolve_advice_subject(workspace, column_ids, subject)
-        if subject is None:
-            return {"intent": "clarify", "answer": "기업·거래처와 모델규격 중 어느 쪽의 AI 의견이 필요한가요? 대상 열도 알려주세요."}
-        ids = resolve_advice_columns({**workspace, "advice_subject": subject}, column_ids)
+    def recommend_preprocessing(column_ids: list[str] | None = None) -> dict:
+        """명시적인 AI 정제 의견 요청. 이번 요청에 지정한 열 ID만 전달한다.
+        열 미지정은 None으로 전체 사용자 열을 집계한다. 이전 대상·업무 역할 열을 추가하지 않는다.
+        없는 열이나 이름이 모호한 열은 ask_user로 그 열만 확인하고 일부 열만 분석하지 않는다."""
+        try:
+            ids = resolve_advice_columns(workspace, column_ids)
+        except ValueError as error:
+            return {"intent": "clarify", "answer": str(error)}
 
         return {
             "intent": "recommendation",
-            "advice_subject": subject,
             "task_type": None,
             "operation": None,
             "similarity": None,

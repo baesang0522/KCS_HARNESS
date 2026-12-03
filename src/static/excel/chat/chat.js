@@ -184,7 +184,7 @@
 
             var draft = advice ? message.value : null;
             var value = advice
-                ? "현재 작업 조건과 선택한 분석 주제에 맞춰 AI 정제 의견을 줘. 추가 열과 열 설명도 참고해줘."
+                ? "AI 정제 의견 줘"
                 : message.value.trim();
 
             if (!value) {
@@ -229,7 +229,6 @@
                     if (advice && (!context || context.workspace_id !== advice.workspace_id)) {
                         throw new Error("분석 대상이 바뀌었습니다. 원하는 열을 지정해 다시 요청하세요.");
                     }
-                    if (advice && advice.column_ids) context = Object.assign({}, context, {target_column_ids: advice.column_ids});
                     pendingRequest = Object.assign({}, run.request, {
                         advice_requested: !!advice,
                         message: value, workspace: context, review_sheets: reviewSheets
@@ -253,7 +252,7 @@
                     notice.textContent = "전체 데이터를 읽고 있습니다…";
                     var data = await options.getWorkspace().readRecommendation(
                         reply.ui_action.column_ids,
-                        Object.assign({}, pendingRequest.workspace, {advice_subject: reply.ui_action.advice_subject || pendingRequest.workspace.advice_subject}),
+                        pendingRequest.workspace,
                         function (label, done, total) {
                             if (!run.cancelled) notice.textContent = label + " · " + done + "/" + total + "행";
                         },

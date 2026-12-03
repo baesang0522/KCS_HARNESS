@@ -17,12 +17,11 @@ class AdviceRow(StrictModel):
 
 class AdviceSelection(StrictModel):
     mode: Literal["uppercase_top_combinations"]
-    group_column_ids: list[ColumnId] = Field(min_length=3, max_length=3)
+    group_column_ids: list[ColumnId] = Field(min_length=1, max_length=200)
     total_rows: int = Field(ge=1, le=400000)
     total_combinations: int = Field(ge=1, le=400000)
     selected_combinations: int = Field(ge=1, le=TOP_COMBINATIONS)
     represented_rows: int = Field(ge=1, le=400000)
-    additional_values: Literal["first_row_example_only"]
 
 
 class AdviceRequest(StrictModel):
@@ -78,8 +77,7 @@ class AdviceRequest(StrictModel):
                 selected.selected_combinations != len(self.rows) or
                 len(self.rows) != min(TOP_COMBINATIONS, selected.total_combinations)):
                 raise ValueError("상위 조합 집계 범위가 올바르지 않습니다.")
-            if (len(set(selected.group_column_ids)) != 3 or
-                not set(selected.group_column_ids) <= set(self.column_ids)):
+            if selected.group_column_ids != self.column_ids:
                 raise ValueError("집계 기준 열이 올바르지 않습니다.")
             if any(row.count is None or not self.row_start < row.excel_row <= self.row_start + extent
                    for row in self.rows):
@@ -91,8 +89,7 @@ class AdviceRequest(StrictModel):
                 raise ValueError("집계 건수의 합계가 전체 행 수와 맞지 않습니다.")
             if self.rows != sorted(self.rows, key=lambda row: (-row.count, row.excel_row)):
                 raise ValueError("집계 결과는 빈도순, 같은 빈도는 첫 행 순서여야 합니다.")
-            indexes = [self.column_ids.index(key) for key in selected.group_column_ids]
-            keys = [tuple(row.values[i].upper() for i in indexes) for row in self.rows]
+            keys = [tuple(value.upper() for value in row.values) for row in self.rows]
             if len(set(keys)) != len(keys) or len({row.excel_row for row in self.rows}) != len(self.rows):
                 raise ValueError("집계 결과에 중복 조합이나 대표 행이 있습니다.")
         return self

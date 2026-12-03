@@ -163,7 +163,7 @@ test('model advice uses the same combined range without reading excluded rows in
  f.work.row_filter={base:{column_id:ids[2],operator:'equals',value:'Y'},base_ids:null,steps:[
   {mode:'include',condition:{column_id:ids[0],operator:'equals',value:'B'}},{mode:'exclude',condition:{column_id:ids[1],operator:'equals',value:'CN'}}]};
  const info=await host.window.workspaceTable.layout(host.context,f.work);
- const result=await host.window.recommendationSheet.readModelAdvice(f.work,{...f.target,stamp:info.stamp},ids,noop,noop);
+ const result=await host.window.recommendationSheet.readAdvice(f.work,{...f.target,stamp:info.stamp},ids,noop,noop);
  assert.equal(result.selection.total_rows,2);assert(result.rows.every(row=>row.values[1]==='KR'));
 });
 

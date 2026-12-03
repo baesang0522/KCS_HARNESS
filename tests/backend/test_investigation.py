@@ -80,13 +80,12 @@ class InvestigationTests(unittest.IsolatedAsyncioTestCase):
         workspace['advice_subject'] = 'company'
         self.assertEqual(resolve_advice_columns(workspace, None), ['custom'])
         workspace['advice_subject'] = 'model'
-        with self.assertRaises(ValueError):
-            resolve_advice_columns(workspace, None)
+        self.assertEqual(resolve_advice_columns(workspace, None), ['custom'])
         workspace['columns'] += [dict(column_id=role, header=role, role=role)
                                  for role in ['declared_name', 'trade_name', 'model_spec']]
         self.assertEqual(extraction_column_id(workspace), 'model_spec')
         self.assertEqual(resolve_advice_columns(workspace, ['custom']),
-                         ['custom', 'declared_name', 'trade_name', 'model_spec'])
+                         ['custom'])
 
     def job(self, operation):
         return OperationJob(source=CreateOperationJob(
@@ -142,7 +141,7 @@ class InvestigationTests(unittest.IsolatedAsyncioTestCase):
         await generate_advice(SimpleNamespace(advice_model=SimpleNamespace(ainvoke=invoke),
             recommendation_prompt='test'), '모델 검토', workspace, payload)
         self.assertEqual(len(requests), 1)
-        self.assertEqual(requests[0]['advice_subject'], 'model')
+        self.assertNotIn('advice_subject', requests[0])
         self.assertEqual(requests[0]['row_filter'], workspace['row_filter'])
         self.assertEqual(requests[0]['rows'][0]['count'], 2)
         self.assertEqual(requests[0]['selection']['total_rows'], 2)

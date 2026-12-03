@@ -1,23 +1,11 @@
 """조언에 사용할 조합의 집계·선정."""
-from services.errors import SHARED_MESSAGES
-
 from services.recommendation.schemas import AdviceRequest, TOP_COMBINATIONS
 
 
-MODEL_GROUP_ROLES = ("declared_name", "trade_name", "model_spec")
-
-
-def top_model_combinations(data: AdviceRequest, columns: list[dict]) -> tuple[list[dict], dict]:
-    indexes = []
-    for role in MODEL_GROUP_ROLES:
-        matches = [i for i, column in enumerate(columns) if column.get("role") == role]
-        if len(matches) != 1:
-            raise ValueError(SHARED_MESSAGES["ADVICE_GROUP_COLUMNS_REQUIRED"])
-        indexes.append(matches[0])
-
+def top_combinations(data: AdviceRequest, columns: list[dict]) -> tuple[list[dict], dict]:
+    if data.column_ids != [str(column["column_id"]) for column in columns]:
+        raise ValueError("집계 대상 열과 데이터가 일치하지 않습니다.")
     if data.selection is not None:
-        if data.selection.group_column_ids != [columns[i]["column_id"] for i in indexes]:
-            raise ValueError("집계 기준은 신고품명·거래품명·모델규격명이어야 합니다.")
         return [
             {"excel_row": row.excel_row, "values": [value.upper() for value in row.values], "count": row.count}
             for row in data.rows
@@ -25,13 +13,14 @@ def top_model_combinations(data: AdviceRequest, columns: list[dict]) -> tuple[li
 
     groups = {}
     for row in data.rows:
-        key = tuple(row.values[i].upper() for i in indexes)
+        key = tuple(value.upper() for value in row.values)
         if key not in groups:
             groups[key] = {"row": row, "count": 0}
+        if row.excel_row < groups[key]["row"].excel_row:
+            groups[key]["row"] = row
         groups[key]["count"] += 1
 
     selected = sorted(groups.values(), key=lambda item: (-item["count"], item["row"].excel_row))[:TOP_COMBINATIONS]
-    # shortcut: 추가 열은 첫 실제 행의 예시만 제공한다. 그룹 내 차이 분석이 필요하면 별도 집계를 추가한다.
     rows = [
         {"excel_row": item["row"].excel_row,
          "values": [value.upper() for value in item["row"].values],
@@ -40,12 +29,9 @@ def top_model_combinations(data: AdviceRequest, columns: list[dict]) -> tuple[li
     ]
     return rows, {
         "mode": "uppercase_top_combinations",
-        "group_column_ids": [columns[i]["column_id"] for i in indexes],
+        "group_column_ids": data.column_ids,
         "total_rows": data.row_count,
         "total_combinations": len(groups),
         "selected_combinations": len(rows),
         "represented_rows": sum(row["count"] for row in rows),
-        "additional_values": "first_row_example_only",
     }
-
-

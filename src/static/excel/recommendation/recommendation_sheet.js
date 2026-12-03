@@ -3,7 +3,7 @@
     var table = window.workspaceTable;
     var batchSize = table.batchSize, layout = table.layout;
     var chunk = table.chunk, selectedColumns = table.selectedColumns;
-    async function readModelAdvice(workspace, target, ids, progress, cancelled) {
+    async function readAdvice(workspace, target, ids, progress, cancelled) {
         window.workspaceSheet.requireExcel("1.9");
         return Excel.run(async function (context) {
             var info = await layout(context, workspace);
@@ -12,15 +12,9 @@
                 target.row_start + target.row_count > info.body.rowIndex + info.body.rowCount) {
                 throw new Error("현재 행 범위를 다시 선택하세요.");
             }
-            var roles = ["declared_name", "trade_name", "model_spec"];
-            var groupIds = roles.map(function (role) {
-                var matches = workspace.columns.filter(function (column) { return column.role === role; });
-                if (matches.length !== 1 || ids.indexOf(String(matches[0].column_id)) < 0) {
-                    throw new Error(window.errorMessages.ADVICE_GROUP_COLUMNS_REQUIRED);
-                }
-                return String(matches[0].column_id);
-            });
-            var keys = selectedColumns(info, groupIds);
+            if (!ids.length || new Set(ids).size !== ids.length || ids.some(function (id) {
+                return id === String(workspace.source_row_column_id) || !workspace.columns.some(function (column) { return String(column.column_id) === id; });
+            })) throw new Error("분석 대상 열이 올바르지 않습니다.");
             var columns = selectedColumns(info, ids);
             var groups = new Map(), matchedCount = 0, seen = new Set();
             var filter = workspace.row_filter || null;
@@ -29,12 +23,12 @@
             for (var offset = 0; offset < target.row_count; offset += batchSize) {
                 cancelled();
                 var count = Math.min(batchSize, target.row_count - offset);
-                var part = await chunk(context, info, target.row_start + offset, count, keys.concat(filterColumns));
+                var part = await chunk(context, info, target.row_start + offset, count, columns.concat(filterColumns));
                 part.forEach(function (row) {
                     if (!Number.isSafeInteger(row.identity) || row.identity < 1 || seen.has(row.identity)) throw new Error("원본 행 식별값이 없거나 중복되었습니다.");
                     seen.add(row.identity);
-                    if (!accepts(function (id) { return row.values[3 + filterIds.indexOf(id)]; }, row.identity)) return;
-                    row.values = row.values.slice(0, 3); matchedCount++;
+                    if (!accepts(function (id) { return row.values[ids.length + filterIds.indexOf(id)]; }, row.identity)) return;
+                    row.values = row.values.slice(0, ids.length); matchedCount++;
                     var key = JSON.stringify(row.values.map(function (value) { return value.toUpperCase(); }));
                     var group = groups.get(key);
                     if (group) group.count++;
@@ -58,21 +52,20 @@
                     throw new Error("집계 중 대표 행이나 조건이 바뀌었습니다. 다시 요청하세요.");
                 }
                 var values = row.values.slice(0, ids.length).map(function (value) { return value.toUpperCase(); });
-                var key = JSON.stringify(groupIds.map(function (id) { return values[ids.indexOf(id)]; }));
+                var key = JSON.stringify(values);
                 if (key !== group.key) throw new Error("집계 중 대표 행의 값이 바뀌었습니다. 다시 요청하세요.");
                 rows.push({excel_row: row.excel_row, values: values, count: group.count});
-                progress("상위 조합의 참고 열 읽기", index + 1, selected.length);
+                progress("상위 조합 확인", index + 1, selected.length);
             }
             cancelled();
             if ((await layout(context, workspace)).stamp !== info.stamp) throw new Error("읽는 동안 표 구성이 바뀌었습니다.");
             return {rows: rows, selection: {
-                mode: "uppercase_top_combinations", group_column_ids: groupIds,
+                mode: "uppercase_top_combinations", group_column_ids: ids,
                 total_rows: matchedCount, total_combinations: totalCombinations,
                 selected_combinations: rows.length,
-                represented_rows: rows.reduce(function (sum, row) { return sum + row.count; }, 0),
-                additional_values: "first_row_example_only"
+                represented_rows: rows.reduce(function (sum, row) { return sum + row.count; }, 0)
             }};
         });
     }
-    window.recommendationSheet = {readModelAdvice: readModelAdvice};
+    window.recommendationSheet = {readAdvice: readAdvice};
 })();

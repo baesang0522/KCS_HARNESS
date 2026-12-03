@@ -96,7 +96,7 @@ flowchart TD
 | `services/formula/schemas.py`, `planner.py`, `service.py` | 수식 데이터 형식, 계획 생성·범위 검증, 승인·완료 상태 |
 | `services/documents/schemas.py`, `service.py`, `extractor.py` | PDF 자료형·용량 검사·별도 프로세스 추출 |
 | `services/documents/tables.py`, `chunks.py` | 연속 표 인식·셀 분해·원문 근거 분할 |
-| `services/recommendation/schemas.py`, `selection.py` | AI 의견 요청·결과 형식, 모델규격 상위 조합 선정 |
+| `services/recommendation/schemas.py`, `selection.py` | AI 의견 요청·결과 형식, 대상 열 조합의 빈도 상위 100개 선정 |
 | `services/recommendation/analysis.py`, `service.py` | 분석·제안 검증과 대화 요청·결과 연결 |
 | `services/workspace.py` | 기능 공통의 실제 열 ID 선택·검증 |
 | `services/similarity.py`, `supplier_matching.py` | 유사도 계산, 반영된 PDF 거래처 기준과 실제 값 비교 |
@@ -181,3 +181,11 @@ API 경로·저장 데이터·도구 이름과 인자는 파일 이동만으로 
 `read_review_conditions`는 문서·조건 종류·조건 ID로 반영된 검토값을 읽고, `read_pdf_source`는 사용자의 원문·근거 요청에 해당하는 문서·페이지를 읽는다. 조회 결과는 요청 그래프 안의 도구 메시지로만 모델에 전달한다. 조건 조회는 인용문을 포함하지 않으며 검토 시트와 서버 반영값의 동기화 확인은 기존 프런트 흐름을 유지한다. 미반영 수정이나 미확정 조건을 원문 조회로 대신 확정하지 않는다.
 
 조회가 포함된 답변은 화면에는 원문대로 보관하지만, 이후 채팅·수식 계획의 대화 이력에는 문서·페이지·조건 ID 기록만 넣는다. 에이전트의 완료 답변도 다음 일반 채팅에는 같은 조회 기록으로 전달한다. 따라서 ‘PDF 추출 → 일반 작업 → 원문 질문 → 일반 작업’에서 마지막 작업에 원문 답변이 다시 붙지 않는다. 새로운 조회는 저장된 현재 자료를 다시 읽으며 결과를 임의 개수로 자르지 않는다. 원문 전체를 명시적으로 조회하는 경우에는 그 요청의 입력 크기가 커질 수 있다.
+
+## AI 정제 의견의 데이터 흐름
+
+1. `services/chat/service.py::process_chat()`는 열 지정 없는 짧은 의견 요청과 버튼 요청을 바로 처리한다. 열이 있는 자연어 요청은 `agents/tools/workspace.py::recommend_preprocessing()`과 `agents/request_router.py::route_request()`를 거친다. `services/recommendation/service.py::resolve_advice_columns()`는 미지정이면 모든 사용자 열, 지정하면 그 열 ID만 반환한다. 실제 정제 실행의 대상 열 선택은 바꾸지 않는다.
+2. `static/excel/recommendation/recommendation.js::readRecommendation()`는 요청 당시 작업표·열 설명·조건을 확인하고 작업 행 범위를 읽기에 전달한다. `recommendation_sheet.js::readAdvice()`는 그 범위의 모든 행에 기존 조건 판정을 적용하고, 대상 열 값 전체를 대문자 조합 키로 집계한다. 빈도와 첫 행 번호로 최대 100개를 고른 뒤 값·빈도·대표 행·집계 요약만 반환한다. 조건 전용 열과 내부 행 ID는 전송 값에 포함하지 않는다.
+3. `/chat/recommendation`은 `services/recommendation/schemas.py::AdviceRequest`로 행 범위·열 순서·집계 건수·정렬·중복을 검증한다. `service.py::process_recommendation()`은 원래 채팅 요청과 작업표·열·행 범위를 대조한다. 재시도는 같은 요청의 저장된 답변을 사용한다.
+4. `selection.py::top_combinations()`는 Excel 집계 결과를 사용한다. 원문 행을 직접 전달하는 호출도 같은 대상 열 조합 규칙으로 집계한다. `analysis.py::review_parts()`는 선정된 행과 열 설명을 입력 예산에 맞춰 분할한다. 모든 선정 조합과 대상 열을 전달하고, 한 열의 값·설명조차 입력 예산을 넘으면 생략하지 않고 오류를 반환한다.
+5. `analysis.py::generate_advice()`는 분석 → 제안 종합 → 근거 대조 순서로 모델을 호출한다. 분할 검증 결과도 종합하며 제공하지 않은 근거 행은 거부한다. `prompts/recommendation.yml`은 실제 열·값에 맞춰 판단하고 일부 열만 받은 경우 그 열로 뒷받침되는 범위만 제안하도록 지시한다. 최종 답변은 대상 열과 네 집계 수치를 표시한다. 기존 요청 취소 경로를 그대로 사용한다.
