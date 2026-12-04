@@ -162,6 +162,17 @@ class FailureLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn('내부 오류', result['error'])
                     self.assertIsNone(job.preview)
 
+        for failure in (ValueError('private-model-error'), RuntimeError('private-model-error')):
+            model = SimpleNamespace(ainvoke=AsyncMock(side_effect=failure))
+            runtime = CustomsHarness(settings=SimpleNamespace(llm=SimpleNamespace(timeout_seconds=1)),
+                model=model, formula_prompt='test', tools_prompt='test', recommendation_prompt='test')
+            job = FormulaJob(source=source)
+            result = await plan_formula_job(source.formula_job_id, {str(source.formula_job_id): job}, runtime)
+            self.assertEqual(model.ainvoke.await_count, 1)
+            self.assertEqual(result['status'], 'FAILED')
+            self.assertIn('내부 오류', result['error'])
+            self.assertNotIn('private-', result['error'])
+
     async def test_advice_failure_preserves_safe_upstream_diagnostics(self):
         import httpx
         from openai import RateLimitError

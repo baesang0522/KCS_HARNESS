@@ -5,7 +5,7 @@ import re
 from pydantic import ValidationError
 
 from services.debug_log import log_event
-from services.errors import ModelProcessingError, ModelResponseError, RESPONSE_FORMAT_ERROR
+from services.errors import ModelProcessingError, ModelResponseError, RESPONSE_FORMAT_ERROR, processing_error
 from services.formula.schemas import CreateFormulaJobRequest, FormulaPlan, range_bounds
 
 
@@ -105,7 +105,11 @@ async def generate_formula_plan(source, planning_context, runtime) -> FormulaPla
     async with asyncio.timeout(runtime.settings.llm.timeout_seconds + 10):
         for attempt in range(2):
             try:
-                response = await runtime.respond(runtime.formula_prompt, payload)
+                try:
+                    response = await runtime.respond(runtime.formula_prompt, payload)
+                except ValueError as error:
+                    # 모델 호출 자체의 예외를 응답 검증 실패로 재시도하거나 노출하지 않는다.
+                    raise processing_error(error) from error
                 if not isinstance(response.content, str) or not response.content.strip():
                     raise ValueError(RESPONSE_FORMAT_ERROR)
                 plan = parse_formula_plan(response.content.strip())
