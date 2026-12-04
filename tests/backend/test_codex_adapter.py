@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
+from agents.request_graph import run_request_graph
 from agents.request_router import route_request
 from agents.request_tools import build_request_tools
 from models.codex_adapter import CodexModel, OUTPUT_SCHEMA
@@ -101,3 +102,33 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
                     await CodexModel('test').ainvoke([HumanMessage(content='test')])
             self.assertNotIn('private-key', str(caught.exception))
             self.assertIn('실행기' if code else '응답 형식', str(caught.exception))
+
+    async def test_cli_failure_reason_is_safe_and_correlated_with_request(self):
+        cases = [
+            ('HTTP 401: authentication required', 'authentication', '인증에 실패'),
+            ('HTTP 429: quota exceeded', 'usage_limit', '사용 한도를 초과'),
+            ("You've hit your usage limit", 'usage_limit', '사용 한도를 초과'),
+            ('request failed: connection refused', 'connection', '연결에 실패'),
+            ('unrecognized failure', 'execution', '처리하지 못했어'),
+        ]
+        for diagnostic, reason, message in cases:
+            with self.subTest(reason=reason, diagnostic=diagnostic):
+                stderr = (diagnostic + '\nAuthorization: Bearer private-key\n'
+                          'password=private-password workspace=private-data').encode()
+                process = SimpleNamespace(returncode=1, communicate=AsyncMock(return_value=(b'', stderr)))
+                runtime = SimpleNamespace(model=CodexModel('test'), tools_prompt='도구 선택')
+                with patch('models.codex_adapter.asyncio.create_subprocess_exec', AsyncMock(return_value=process)), \
+                        patch('builtins.print') as output:
+                    with self.assertRaises(ModelProcessingError) as caught:
+                        await run_request_graph(runtime, [HumanMessage(content='작업')], {},
+                                                log_context={'request_id': 'req-1', 'conversation_id': 'conv-1'})
+                self.assertIn(message, str(caught.exception))
+                events = [json.loads(call.args[0]) for call in output.call_args_list]
+                cli = next(item for item in events if item['event'] == 'codex.failed')
+                self.assertEqual(cli['reason'], reason)
+                self.assertEqual(cli['exit_code'], 1)
+                correlated = next(item for item in events if item['event'] == 'model.failed')
+                self.assertEqual(correlated['request_id'], 'req-1')
+                self.assertEqual(correlated['conversation_id'], 'conv-1')
+                self.assertIn(message, correlated['error_message'])
+                self.assertNotIn('private-', json.dumps(events) + str(caught.exception))

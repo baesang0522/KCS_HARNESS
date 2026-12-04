@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import tempfile
 from copy import copy
 from pathlib import Path
@@ -17,6 +18,22 @@ OUTPUT_SCHEMA = {
     "required": ["answer"],
     "additionalProperties": False,
 }
+
+def cli_failure(stderr):
+    # CLI 원문에는 인증정보·입력 데이터가 섞일 수 있어 고정된 분류와 안내만 남긴다.
+    diagnostic = stderr.decode("utf-8", errors="replace").lower()
+    for reason, pattern, message in (
+        ("authentication", r"\b(?:401|403)\b|authentication|unauthorized|unauthenticated|not logged in|invalid[_ ]api[_ ]key",
+         "AI 실행기 인증에 실패했어. 로그인 상태와 사용 권한을 확인해 줘."),
+        ("usage_limit", r"\b429\b|quota|usage[_ ]limit|rate[_ -]?limit",
+         "AI 실행기 사용 한도를 초과했어. 사용량과 재개 가능 시간을 확인해 줘."),
+        ("connection", r"connection (?:refused|reset)|could not resolve|failed to connect|dns error|error sending request",
+         "AI 실행기 연결에 실패했어. 네트워크와 서비스 연결 상태를 확인해 줘."),
+    ):
+        if re.search(pattern, diagnostic):
+            return reason, message
+    return "execution", "AI 실행기가 요청을 처리하지 못했어. 실행기의 연결·인증·사용 한도를 확인해 줘."
+
 
 class CodexModel:
     def __init__(self, model:str, timeout_seconds: float = 120, reasoning_effort: str | None = None):
@@ -136,8 +153,9 @@ class CodexModel:
                 raise
 
             if process.returncode != 0:
-                log_event("codex.failed", level="ERROR", exit_code=process.returncode)
-                raise ModelProcessingError("AI 실행기가 요청을 처리하지 못했어. 실행기의 연결·인증·사용 한도를 확인해 줘.")
+                reason, message = cli_failure(stderr)
+                log_event("codex.failed", level="ERROR", exit_code=process.returncode, reason=reason)
+                raise ModelProcessingError(message)
 
             try:
                 result = json.loads(output_path.read_text(encoding="utf-8"))
