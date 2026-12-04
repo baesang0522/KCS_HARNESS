@@ -1,5 +1,6 @@
 import json
 import unittest
+from services.errors import ModelProcessingError
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -64,10 +65,8 @@ class ReviewRoutingTests(unittest.IsolatedAsyncioTestCase):
         ctx, _ = context();ctx['user_request']=REQUESTS[-1]
         model=SimpleNamespace(ainvoke=AsyncMock(side_effect=[AIMessage(content='',tool_calls=[dict(name='preprocess',args=dict(column_id='company',rules=RULES),id=str(i))]) for i in range(2)]))
         runtime=SimpleNamespace(model=SimpleNamespace(bind_tools=lambda *a,**k:model),tools_prompt='test')
-        with patch('builtins.print'):
-            result=await run_request_graph(runtime,[HumanMessage(content=REQUESTS[-1])],ctx)
-        self.assertEqual(result['intent'],'clarify')
-        self.assertIn('작업표에는 실행하지 않았습니다',result['answer'])
+        with patch('builtins.print'), self.assertRaisesRegex(ModelProcessingError, '작업표에는 실행하지 않았습니다'):
+            await run_request_graph(runtime,[HumanMessage(content=REQUESTS[-1])],ctx)
 
     def test_workspace_requests_and_reference_formulas_remain_available(self):
         ctx,_=context()
@@ -135,14 +134,12 @@ class ReviewRoutingTests(unittest.IsolatedAsyncioTestCase):
         model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[AIMessage(content='', tool_calls=[dict(
             name='review_document', args=dict(document_id=did, action='preprocess', rules=RULES), id=str(i))]) for i in range(2)]))
         runtime = SimpleNamespace(model=SimpleNamespace(bind_tools=lambda *a, **k:model), tools_prompt='test')
-        with patch('builtins.print') as logged:
-            result = await run_request_graph(runtime, [HumanMessage(content=ctx['user_request'])], ctx)
+        with patch('builtins.print') as logged, self.assertRaises(ModelProcessingError) as caught:
+            await run_request_graph(runtime, [HumanMessage(content=ctx['user_request'])], ctx)
         events = [json.loads(call.args[0]) for call in logged.call_args_list]
         self.assertFalse(any(e['event']=='tool.completed' for e in events))
-        self.assertEqual(result['intent'], 'clarify')
-        self.assertIn('요청한 작업표 열', result['answer'])
-        self.assertNotIn('문서 이름', result['answer'])
-        self.assertNotIn('document_action', result)
+        self.assertIn('요청한 작업표 열', str(caught.exception))
+        self.assertNotIn('문서 이름', str(caught.exception))
 
     def test_explicit_review_targets_and_non_preprocessing_actions_are_not_blocked(self):
         ctx, did = context();ctx['investigation']['review_targets'][0]['sheet_name'] = '대상공급자'

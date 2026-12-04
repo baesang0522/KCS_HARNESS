@@ -30,3 +30,11 @@ test('network failure has one connection message; cancellation stays an AbortErr
     const cancelled = client(async () => { throw aborted; });
     await assert.rejects(() => cancelled.requestJson('/chat'), error => error === aborted);
 });
+
+
+test('only an explicit server failure marker ends a pending chat request',async()=>{
+ for(const failed of [true,undefined]){
+  const api=client(async()=>({ok:false,status:502,json:async()=>({detail:'AI 응답 형식 오류',failed})}));
+  await assert.rejects(()=>api.requestJson('/chat'),error=>error.failed===(failed===true));
+ }
+});

@@ -73,3 +73,15 @@ node --test tests/frontend/*.cjs
 4. 기대 결과와 실제 결과, 실패 조건, 미검증 항목을 로컬 기록으로 남긴다. PR에는 민감 내용을 제외한 시나리오·판정·검증 환경·커밋 SHA만 보고한다. 업무 파일·화면 캡처·원문 로그를 GitHub에 첨부하지 않는다.
 
 `scripts/evaluate_agent.py`와 `scripts/evaluate_routing.py`는 실제 모델을 호출하는 별도 평가다. 합성 입력을 쓰더라도 실제 Excel·업무 PDF 검증을 대신하지 않으며 CI에는 포함하지 않는다. 로컬 모델 호출 로그에는 업무 내용이 남을 수 있으므로 공유할 검증 요약과 원문 로그를 구분한다.
+
+## 오류 안내와 실패 상태 회귀
+
+실패 검증은 실제 모델 장애나 업무 파일 대신 모델·Excel 대역으로 실행한다. `test_failure_lifecycle.py`, `test_advice_progress.py`, `test_agent_runs.py`, `test_workflow.py`와 프론트의 `test_chat_help.cjs`, `test_operation_transition.cjs`, `test_formula_controller.cjs`, `test_formula_recovery.cjs`에서 실패 직후 상태뿐 아니라 다음 요청까지 확인한다.
+
+1. 채팅 요청은 `services/chat/service.py`의 `process_chat()`에서 `agents/request_graph.py`의 `run_request_graph()`로 전달된다. 잘못된 도구 인자는 기존처럼 한 번 수정 기회를 주지만, 끝내 실패하면 추가 질문이 아닌 오류로 종료한다. 정상 `ask_user`는 그대로 질문을 반환한다.
+2. `services/errors.py`의 `processing_error()`는 연결·시간 초과·모델 서버 거절을 구분하고, 알려지지 않은 예외는 원문 없이 내부 오류로 바꾼다. 구조화 응답과 근거 행 검증은 `models/structured.py`의 `ask()`와 `services/recommendation/analysis.py`의 `check_evidence()`가 담당한다. 요청·실행 ID가 붙은 기존 로그에서 실패 단계, 예외 종류와 원인을 확인한다.
+3. `services/recommendation/service.py`의 `process_recommendation()`은 실패한 분석의 진행 문구와 실행 동작을 정리하고, 같은 요청 ID의 재전송에도 원래 실패를 반환한다. `api/errors.py`가 실패를 확정한 응답에 `failed: true`를 붙이면 `chat/chat.js`는 오래된 요청 문맥을 버린다. 연결 유실만으로는 서버 작업의 실패를 확정하지 않는다.
+4. 정제의 `operations/operations.js`는 승인 요청 전 검증 실패 시 서버 작업을 `FAILED`로 기록하고 화면 미리보기도 닫는다. 수식의 `formula/formula.js`는 승인 응답의 계획이 일치하고 쓰기 함수 호출 전임을 확인한 경우에만 `/not-applied`로 기록한다. `services/formula/service.py`의 `formula_not_applied()`는 승인 ID·상태와 쓰기 증거 유무를 검사한다. 확인 응답이 유실되거나 쓰기를 시작했으면 기존 `UNKNOWN` 및 ‘쓰기 결과 확인’을 유지한다.
+5. `services/agent_runs/service.py`의 `advance()`는 실패한 단계에서 멈추고 이미 완료한 단계 수를 안내한다. 완료 결과, 사용자 편집, 작업 범위와 PDF 검토 내용은 되돌리지 않는다. 실패한 미리보기는 다시 적용하지 않고 새 요청으로 준비한다.
+
+자동 테스트 통과와 실제 모델·Excel 검증은 별개다. 실제 모델 응답 품질, Office 호스트의 쓰기·계산 결과는 위 로컬 검증 절차에서 따로 확인한다.

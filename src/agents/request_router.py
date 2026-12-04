@@ -3,7 +3,7 @@ from services.chat.actions import DocumentAction, WorkspaceAction, FormulaOutput
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
 
-from services.errors import SHARED_MESSAGES
+from services.errors import SHARED_MESSAGES, ModelProcessingError, TOOL_SETTINGS_ERROR
 from agents.request_graph import run_request_graph
 from services.operations.schemas import Operation, ScopeRequest
 from services.formula.schemas import FormulaOutput
@@ -93,64 +93,67 @@ async def route_request(runtime, messages, *, task_context: dict, log_context=No
     }
 
     result = await run_request_graph(runtime, messages, task_context, log_context=log_context, pdf_documents=pdf_documents)
-    decision = RequestDecision.model_validate(result, context=validation_context)
-    reasons = []
+    try:
+        decision = RequestDecision.model_validate(result, context=validation_context)
+        reasons = []
 
-    if decision.intent == "start_task" and decision.task_type == "formula":
-        if workspace:
-            if not decision.formula_column_ids:
-                return RequestDecision(intent="clarify", answer="수식에 사용할 열을 알려주세요. 비교할 열이 있다면 함께 지정해 주세요."), reasons
-            resolve_columns(workspace, decision.formula_column_ids)
-        elif decision.formula_column_ids is not None:
-            raise ValueError("수식 입력 열을 연결할 작업 표가 없습니다.")
+        if decision.intent == "start_task" and decision.task_type == "formula":
+            if workspace:
+                if not decision.formula_column_ids:
+                    return RequestDecision(intent="clarify", answer="수식에 사용할 열을 알려주세요. 비교할 열이 있다면 함께 지정해 주세요."), reasons
+                resolve_columns(workspace, decision.formula_column_ids)
+            elif decision.formula_column_ids is not None:
+                raise ValueError("수식 입력 열을 연결할 작업 표가 없습니다.")
 
-    if decision.operation:
-        if not workspace:
-            raise ValueError(SHARED_MESSAGES["WORKSPACE_SETUP_REQUIRED"])
+        if decision.operation:
+            if not workspace:
+                raise ValueError(SHARED_MESSAGES["WORKSPACE_SETUP_REQUIRED"])
 
-        columns = {
-            column["column_id"]
-            for column in workspace["columns"]
-        }
-        referenced = decision.operation.input_column_ids + ([decision.operation.destination_column_id] if decision.operation.destination_column_id else [])
-        if decision.operation.output:
-            referenced += [value for value in [decision.operation.output.column_id, decision.operation.output.score_column_id, decision.operation.output.anchor] if value]
-        if not set(referenced) <= columns:
-            raise ValueError("현재 작업 시트에 없는 열을 요청했습니다.")
+            columns = {
+                column["column_id"]
+                for column in workspace["columns"]
+            }
+            referenced = decision.operation.input_column_ids + ([decision.operation.destination_column_id] if decision.operation.destination_column_id else [])
+            if decision.operation.output:
+                referenced += [value for value in [decision.operation.output.column_id, decision.operation.output.score_column_id, decision.operation.output.anchor] if value]
+            if not set(referenced) <= columns:
+                raise ValueError("현재 작업 시트에 없는 열을 요청했습니다.")
 
-    if decision.scope_change:
-        if not workspace:
-            raise ValueError(SHARED_MESSAGES["WORKSPACE_SETUP_REQUIRED"])
-        if decision.scope_change.condition:
-            resolve_columns(workspace, decision.scope_change.condition.column_ids)
-        from services.investigation.bindings import bind_scope
-        bind_scope(decision.scope_change, task_context.get("investigation"))
+        if decision.scope_change:
+            if not workspace:
+                raise ValueError(SHARED_MESSAGES["WORKSPACE_SETUP_REQUIRED"])
+            if decision.scope_change.condition:
+                resolve_columns(workspace, decision.scope_change.condition.column_ids)
+            from services.investigation.bindings import bind_scope
+            bind_scope(decision.scope_change, task_context.get("investigation"))
 
-    if decision.similarity:
-        decision.similarity.check_workspace(workspace)
+        if decision.similarity:
+            decision.similarity.check_workspace(workspace)
 
-    if decision.intent == "task_followup" and not (
-        workspace or task_context.get("active_formula_job")
-    ):
-        raise ValueError("후속 질문을 연결할 현재 작업이 없습니다.")
+        if decision.intent == "task_followup" and not (
+            workspace or task_context.get("active_formula_job")
+        ):
+            raise ValueError("후속 질문을 연결할 현재 작업이 없습니다.")
 
-    if decision.intent in {"cleaning_help", "group_review"} and decision.analysis_column_ids is not None:
-        resolve_columns(workspace, decision.analysis_column_ids)
+        if decision.intent in {"cleaning_help", "group_review"} and decision.analysis_column_ids is not None:
+            resolve_columns(workspace, decision.analysis_column_ids)
 
-    if decision.intent == "recommendation":
-        if not workspace:
-            return RequestDecision(
-                intent="clarify",
-                answer="먼저 분석할 작업 시트를 준비해 주세요.",
-            ), reasons
+        if decision.intent == "recommendation":
+            if not workspace:
+                return RequestDecision(
+                    intent="clarify",
+                    answer="먼저 분석할 작업 시트를 준비해 주세요.",
+                ), reasons
 
-        try:
-            ids = resolve_advice_columns(workspace, decision.analysis_column_ids)
-        except ValueError as error:
-            return RequestDecision(intent="clarify", answer=str(error)), reasons
-        decision = decision.model_copy(update={
-            "analysis_column_ids": ids,
-            "answer": "대상 열의 전체 데이터를 읽어 조언을 준비하겠습니다.",
-        })
+            try:
+                ids = resolve_advice_columns(workspace, decision.analysis_column_ids)
+            except ValueError as error:
+                raise ModelProcessingError(str(error)) from error
+            decision = decision.model_copy(update={
+                "analysis_column_ids": ids,
+                "answer": "대상 열의 전체 데이터를 읽어 조언을 준비하겠습니다.",
+            })
 
-    return decision, reasons
+        return decision, reasons
+    except ValueError as error:
+        raise ModelProcessingError(TOOL_SETTINGS_ERROR) from error

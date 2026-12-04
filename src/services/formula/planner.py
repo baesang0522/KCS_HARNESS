@@ -5,6 +5,7 @@ import re
 from pydantic import ValidationError
 
 from services.debug_log import log_event
+from services.errors import ModelProcessingError, RESPONSE_FORMAT_ERROR
 from services.formula.schemas import CreateFormulaJobRequest, FormulaPlan, range_bounds
 
 
@@ -105,6 +106,8 @@ async def generate_formula_plan(source, planning_context, runtime) -> FormulaPla
         for attempt in range(2):
             response = await runtime.respond(runtime.formula_prompt, payload)
             try:
+                if not isinstance(response.content, str) or not response.content.strip():
+                    raise ValueError(RESPONSE_FORMAT_ERROR)
                 plan = parse_formula_plan(response.content.strip())
                 validate_source_reference(plan, source)
                 validate_output_scope(plan, source)
@@ -118,5 +121,7 @@ async def generate_formula_plan(source, planning_context, runtime) -> FormulaPla
                           job_id=str(source.formula_job_id), job_kind="formula", attempt=attempt + 1,
                           validation_errors=errors, will_retry=attempt == 0)
                 if attempt == 1:
-                    raise
+                    if isinstance(error, ValidationError):
+                        raise
+                    raise ModelProcessingError(str(error)) from error
                 payload = {**payload, "validation_errors": errors}

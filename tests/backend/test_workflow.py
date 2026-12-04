@@ -276,6 +276,31 @@ class WorkflowTests(unittest.TestCase):
             reply=self.client.post(self.path+'/failed',json={'error_message':'late failure'})
             self.assertEqual(reply.status_code,409,reply.text);self.assertEqual(job.status,status)
 
+    def test_confirmed_stop_before_write_allows_next_job_without_reusing_approval(self):
+        from services.write_recovery import ensure_resolved
+        self.preview(); self.approve()
+        job = self.app.state.formula_jobs[self.source['formula_job_id']]
+        result = self.client.post(self.path+'/not-applied', json={'error_message':'입력이 변경됨'})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(job.status, 'NOT_APPLIED')
+        ensure_resolved(self.app.state, job.source, 'new-job')
+        self.assertEqual(self.client.post(self.path+'/approve').status_code, 409)
+        self.assertEqual(self.client.post(self.path+'/complete', json=self.result).status_code, 409)
+        self.assertEqual(self.chat().status_code, 200)
+        self.source['formula_job_id'] = str(uuid4())
+        self.preview(); self.approve()
+        self.assertEqual(self.client.post(self.path+'/complete', json=self.result).status_code, 200)
+
+    def test_no_write_report_cannot_unlock_uncertain_completed_or_evidenced_writes(self):
+        self.preview(); self.approve()
+        job = self.app.state.formula_jobs[self.source['formula_job_id']]
+        for status, evidence in [('UNKNOWN',None),('APPLIED',None),('APPLYING',{'blocks': []})]:
+            job.status, job.write_evidence = status, evidence
+            result = self.client.post(self.path+'/not-applied', json={'error_message':'늦은 응답'})
+            self.assertEqual(result.status_code, 409, result.text)
+            self.assertEqual(job.status, status)
+            self.assertEqual(job.write_evidence, evidence)
+
     def test_failed_or_uncertain_apply_cannot_complete_reapprove_or_replan(self):
         self.preview(); self.approve()
         self.assertEqual(self.client.post(self.path+'/unknown').json()['status'],'UNKNOWN')

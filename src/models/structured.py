@@ -6,7 +6,7 @@ import re
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from pydantic import ValidationError
 
-from services.errors import MODEL_RESPONSE_ERROR
+from services.errors import ModelProcessingError, RESPONSE_FORMAT_ERROR, EMPTY_RESPONSE_ERROR
 
 
 # shortcut: 입력 예산은 바이트 기준, 서버 tokenizer 연결 시 실제 토큰 기준으로 교체.
@@ -14,7 +14,7 @@ INPUT_BYTES = 48000
 logger = logging.getLogger(__name__)
 
 
-class OutputLengthError(ValueError):
+class OutputLengthError(ModelProcessingError):
     """생성 길이 한도로 잘린 응답. 호출부가 입력을 나눠 재요청할 수 있다."""
 
 
@@ -37,7 +37,7 @@ def available_bytes(prompt: str, base: dict, schema) -> int:
         - 1024
     )
     if remaining < 1000:
-        raise ValueError("질문과 열 설명이 분석 입력 예산을 초과했습니다.")
+        raise ModelProcessingError("질문과 열 설명이 분석 입력 예산을 초과했습니다.")
     return remaining
 
 
@@ -49,7 +49,7 @@ def batches(items, limit: int, *, overlap: bool = False, max_items: int | None =
         cost = byte_size(item) + 1
 
         if cost + 2 > limit:
-            raise ValueError("한 행 또는 검토 결과가 입력 예산을 초과했습니다.")
+            raise ModelProcessingError("한 행 또는 검토 결과가 입력 예산을 초과했습니다.")
 
         if batch and (size + cost > limit or (max_items is not None and len(batch) >= max_items)):
             yield batch
@@ -58,7 +58,7 @@ def batches(items, limit: int, *, overlap: bool = False, max_items: int | None =
             size = 2 + sum(byte_size(value) + 1 for value in batch)
 
             if size + cost > limit:
-                raise ValueError(
+                raise ModelProcessingError(
                     "인접한 두 행을 함께 비교할 입력 공간이 부족합니다."
                 )
 
@@ -79,7 +79,7 @@ async def ask(model, prompt: str, stage: str, payload: dict, schema):
         content = dumps(request_payload)
 
         if len(prompt.encode("utf-8")) + len(content.encode("utf-8")) > INPUT_BYTES:
-            raise ValueError(
+            raise ModelProcessingError(
                 "AI에 한 번에 보낼 수 있는 입력 크기를 초과했습니다. "
                 "추가 열이나 열 설명을 줄인 뒤 다시 요청하세요. 데이터는 생략하지 않았습니다."
             )
@@ -90,7 +90,7 @@ async def ask(model, prompt: str, stage: str, payload: dict, schema):
         ])
 
         if not isinstance(reply, AIMessage):
-            raise ValueError(MODEL_RESPONSE_ERROR)
+            raise ModelProcessingError(RESPONSE_FORMAT_ERROR)
 
         reason = reply.response_metadata.get("finish_reason")
         if reason == "length":
@@ -108,13 +108,13 @@ async def ask(model, prompt: str, stage: str, payload: dict, schema):
                 "추론이 출력 예산을 소진했을 수도 있습니다."
             )
         if reason not in (None, "stop"):
-            raise ValueError(f"조언 생성이 정상 종료되지 않았습니다: {reason}")
+            raise ModelProcessingError("AI 응답 생성이 정상 종료되지 않았어. 모델 응답 상태를 확인해 줘.")
 
         if reply.tool_calls or reply.invalid_tool_calls:
-            raise ValueError(MODEL_RESPONSE_ERROR)
+            raise ModelProcessingError(RESPONSE_FORMAT_ERROR)
 
         if not isinstance(reply.content, str) or not reply.content.strip():
-            raise ValueError(MODEL_RESPONSE_ERROR)
+            raise ModelProcessingError(EMPTY_RESPONSE_ERROR)
 
         text = reply.content.strip()
         fenced = re.fullmatch(
@@ -131,7 +131,7 @@ async def ask(model, prompt: str, stage: str, payload: dict, schema):
             errors = error.errors(include_url=False, include_input=False, include_context=False)[:8]
             logger.warning("조언 응답 검증 실패: stage=%s attempt=%s errors=%s", stage, attempt + 1, errors)
             if attempt == 1:
-                raise ValueError(
-                    MODEL_RESPONSE_ERROR
+                raise ModelProcessingError(
+                    RESPONSE_FORMAT_ERROR
                 ) from error
             request_payload["validation_errors"] = errors

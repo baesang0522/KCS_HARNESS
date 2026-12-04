@@ -15,6 +15,22 @@ from repositories.conversation_repository import MemoryConversationRepository
 
 
 class ErrorResponseTests(unittest.TestCase):
+    def test_unexpected_error_is_safe_and_does_not_claim_that_a_write_failed(self):
+        from fastapi import FastAPI
+        from api.errors import internal_error_response
+        from services.errors import INTERNAL_ERROR
+        isolated = FastAPI()
+        isolated.add_exception_handler(Exception, internal_error_response)
+
+        @isolated.post('/write')
+        async def broken():
+            raise RuntimeError('Authorization: private-token')
+
+        response = TestClient(isolated, raise_server_exceptions=False).post('/write')
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.json(), {'detail': INTERNAL_ERROR})
+        self.assertNotIn('private-token', response.text)
+
     def setUp(self):
         app.state.conversations = MemoryConversationRepository()
         app.state.operation_jobs = {}

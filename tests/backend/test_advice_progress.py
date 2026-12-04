@@ -14,7 +14,7 @@ from api.errors import service_error_response
 from repositories.conversation_repository import (
     ConversationNotFound, MemoryConversationRepository, StoredTurn,
 )
-from services.errors import ServiceError
+from services.errors import ServiceError, ModelProcessingError
 from services.recommendation.analysis import generate_advice
 from test_model_advice import MODEL_COLUMNS, model_data
 
@@ -72,7 +72,7 @@ class AdviceBatchTests(unittest.IsolatedAsyncioTestCase):
             replies = [AIMessage(content='{"findings":[{"excel_rows":[999],"advice":"잘못된 근거"}]}')]
             if stage == 'verify':
                 replies.insert(0, AIMessage(content='{"findings":[{"excel_rows":[2],"advice":"후보"}]}'))
-            with self.subTest(stage=stage), self.assertRaises(ValueError):
+            with self.subTest(stage=stage), self.assertRaisesRegex(ModelProcessingError, '분석 대상에 없는 행'):
                 await self.run_advice(SimpleNamespace(ainvoke=AsyncMock(side_effect=replies)))
 
     async def test_oversized_top_100_splits_without_omitting_combinations(self):
@@ -170,6 +170,53 @@ class AdviceProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('실패', await self.progress())
         self.assertEqual((await self.client.get(self.progress_url.replace(self.rid, str(uuid4())))).status_code, 404)
         self.assertEqual((await self.client.get(self.progress_url.replace(self.cid, str(uuid4())))).status_code, 404)
+
+    async def test_response_failures_retire_analysis_and_release_lock_for_next_request(self):
+        from dataclasses import replace
+        cases = [
+            (AIMessage(content=''), '빈 응답', 502),
+            (AIMessage(content='bad json'), '응답 형식', 502),
+            (AIMessage(content='{"findings":[{"excel_rows":[999],"advice":"근거"}]}'), '분석 대상에 없는 행', 502),
+            (ConnectionError('private connection'), '연결', 502),
+            (TimeoutError('private timeout'), '시간', 502),
+            (RuntimeError('private stack'), '내부 오류', 500),
+        ]
+        conversation = self.repo._conversations[self.cid]
+        original = self.turn.request_context.copy()
+        for reply, expected, status in cases:
+            rid = str(uuid4())
+            turn = replace(self.turn, request_id=rid)
+            conversation.turns.append(turn)
+            model = AsyncMock(side_effect=reply) if isinstance(reply, Exception) else AsyncMock(return_value=reply)
+            self.model(model)
+            response = await self.client.post('/chat/recommendation', json={**self.payload, 'request_id':rid})
+            self.assertEqual(response.status_code, status, response.text)
+            self.assertTrue(response.json()['failed'])
+            self.assertIn(expected, response.json()['detail'])
+            self.assertNotIn('private', response.text)
+            self.assertIsNone(turn.ui_action)
+            self.assertEqual(turn.request_context, original)
+            self.assertEqual(conversation.active_requests, {})
+            self.assertFalse(conversation.lock.locked())
+            self.assertNotIn(rid, conversation.recommendation_hashes)
+            if expected == '응답 형식':
+                self.assertEqual(model.await_count, 2)
+            # 실패한 요청 ID로 분석을 몰래 재실행하지 않는다.
+            calls = model.await_count
+            repeated = await self.client.post('/chat/recommendation', json={**self.payload, 'request_id':rid})
+            self.assertEqual(repeated.status_code, status)
+            self.assertEqual(repeated.json(), response.json())
+            from services.chat.service import process_chat
+            with self.assertRaises(ServiceError) as caught:
+                await process_chat(runtime=None, repository=self.repo, formula_jobs={}, operation_jobs={},
+                                   conversation_id=self.cid, request_id=rid, message=turn.question,
+                                   workspace=turn.request_context)
+            self.assertIn(expected, str(caught.exception))
+            self.assertEqual(model.await_count, calls)
+        self.model(AsyncMock(return_value=AIMessage(content='{"findings":[]}')))
+        response = await self.client.post('/chat/recommendation', json=self.payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn('완료', self.turn.recommendation_progress)
 
     async def test_cancel_stops_analysis_and_updates_progress(self):
         started = asyncio.Event()

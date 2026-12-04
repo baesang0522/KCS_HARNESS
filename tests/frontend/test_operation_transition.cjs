@@ -91,3 +91,30 @@ test('operation requests retain per-job origins, clear stale origins, and carry 
     assert.equal(unknown.body.error_message,'Excel write disconnected');
     assert(!bodies.some(x=>x.body.status==='APPLIED'));
 });
+
+test('failure before approval discards the preview on both sides and a new request uses user edits',async()=>{
+    let handlers, busy=false, fail=true, value='사용자 X', writes=0;
+    const events=[], messages=[];
+    const operation={kind:'replace',column_ids:['input'],find:'X',replacement:'Y'};
+    const workspace={columns:[{column_id:'input',header:'원본'}]};
+    const ui=new Proxy({bind:x=>{handlers=x;},operation:()=>operation,output:()=>({mode:'new',name:'결과'})},
+        {get:(o,k)=>o[k]||(()=>{})});
+    const window={createOperationsUI:()=>ui,operationsSheet:{
+        read:async()=>({workspace,columns:workspace.columns,rows:[{excel_row:2,values:[value]}]}),
+        write:async(snapshot,values)=>{writes++;assert.equal(values[0][0],'새 편집 Y');return {row_count:1,columns:[{column_id:'result'}]};}
+    }};
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../../src/static/excel/operations/operations.js'),'utf8'),{window,console,AbortController});
+    const controller=window.createOperations({api:{},isBusy:()=>busy,setBusy:x=>{busy=x;},refresh:async()=>false,
+        status(){},complete:x=>messages.push(x),changed(){},result:async()=>{},
+        prepareResult:async()=>{if(fail)throw Error('검증 실패');},jobs:{
+            create:async()=>({source:{operation_job_id:'job'}}),
+            preview:async(job,rows)=>({headers:['결과'],changed_count:1,rows:rows.map(row=>({...row,values:[row.values[0].replace('X','Y')]}))}),
+            beginApply:async()=>events.push('APPLYING'),status:async(job,status)=>events.push(status)
+        }});
+    controller.show(workspace,{row_start:1,row_count:1},['input'],true);controller.configure(operation);
+    await handlers.preview();await handlers.apply();await handlers.apply();
+    assert.deepEqual(events,['PREVIEW_READY','FAILED']);assert.equal(writes,0);assert.equal(busy,false);
+    assert.equal(value,'사용자 X');assert.match(messages.at(-1),/셀을 변경하지 않았어/);
+    fail=false;value='새 편집 X';controller.configure(operation);await handlers.preview();await handlers.apply();
+    assert.equal(writes,1);assert.equal(busy,false);assert(events.includes('APPLIED'));
+});

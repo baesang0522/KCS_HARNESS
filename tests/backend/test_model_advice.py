@@ -9,7 +9,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from agents.request_graph import run_request_graph
 from repositories.conversation_repository import MemoryConversationRepository
 from services.chat.service import process_chat
-from services.errors import MODEL_RESPONSE_ERROR, ModelProcessingError
+from services.errors import TOOL_SETTINGS_ERROR, RESPONSE_FORMAT_ERROR, INTERNAL_ERROR, ModelProcessingError, InternalProcessingError
 from services.recommendation.analysis import generate_advice
 from models.structured import ask, batches, byte_size
 from services.recommendation.selection import top_combinations
@@ -123,10 +123,10 @@ class ModelAdviceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(len(part) < 100 for part in parts))
         self.assertEqual({x for part in parts for x in part}, set(rows))
         self.assertEqual(len(list(batches(list(range(150)), 24000))), 1)
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ModelProcessingError):
             list(batches(['가' * 1000], 300, max_items=100))
 
-    async def test_invalid_model_calls_return_friendly_clarification(self):
+    async def test_invalid_model_calls_fail_instead_of_clarifying(self):
         replies = [
             AIMessage(content='이상한 출력'),
             AIMessage(content='', invalid_tool_calls=[
@@ -144,16 +144,14 @@ class ModelAdviceTests(unittest.IsolatedAsyncioTestCase):
                 side_effect=lambda *args: reply.model_copy(update={"id": None})))
             runtime = SimpleNamespace(
                 model=SimpleNamespace(bind_tools=lambda *a, **k: model), tools_prompt='test')
-            result = await run_request_graph(runtime, [HumanMessage(content='요청')], {})
-            self.assertEqual(result['answer'], MODEL_RESPONSE_ERROR)
-            self.assertEqual(result['intent'], 'clarify')
-            self.assertIsNone(result['operation'])
+            with self.assertRaisesRegex(ModelProcessingError, TOOL_SETTINGS_ERROR):
+                await run_request_graph(runtime, [HumanMessage(content='요청')], {})
 
     async def test_chat_exception_has_friendly_message_and_does_not_save_turn(self):
         repo = MemoryConversationRepository()
         cid = await repo.create()
         with patch('services.chat.service.route_request', new=AsyncMock(side_effect=ValueError('bad output'))):
-            with self.assertRaisesRegex(ModelProcessingError, MODEL_RESPONSE_ERROR):
+            with self.assertRaisesRegex(InternalProcessingError, INTERNAL_ERROR):
                 await process_chat(runtime=None, repository=repo, formula_jobs={},
                                    operation_jobs={}, conversation_id=cid,
                                    request_id=str(uuid4()), message='요청')
@@ -162,14 +160,14 @@ class ModelAdviceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_bad_advice_json_retries_then_friendly_message(self):
         model = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content='잘못된 JSON')))
-        with self.assertRaisesRegex(ValueError, MODEL_RESPONSE_ERROR):
+        with self.assertRaisesRegex(ModelProcessingError, RESPONSE_FORMAT_ERROR):
             await ask(model, 'test', 'scan', {}, Review)
         self.assertEqual(model.ainvoke.await_count, 2)
 
     async def test_output_token_limit_is_still_distinguishable(self):
         model = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(
             content='', response_metadata={'finish_reason': 'length'})))
-        with self.assertRaisesRegex(ValueError, '토큰 한도'):
+        with self.assertRaisesRegex(ModelProcessingError, '토큰 한도'):
             await ask(model, 'test', 'scan', {}, Review)
 
     async def test_counterparty_advice_selects_top_100_before_scan(self):

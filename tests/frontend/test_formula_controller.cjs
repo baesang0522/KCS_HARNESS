@@ -35,7 +35,7 @@ function setup(fail=false, config={}) {
             }},
         resolveOutput:async()=>{if(config.resolveFails)throw new Error("unsupported placement");return config.output?.mode==='existing'?{column_index:2}:null;},
         getTarget:async scope=>{scopeSeen=scope;return null;},
-        validateSource:async()=>{if(++validations===2&&config.moved)throw new Error('source moved');},
+        validateSource:async()=>{if(++validations===(config.movedAfterApproval?3:2)&&(config.moved||config.movedAfterApproval))throw new Error('source moved');},
         getResultColumns:async()=>['result'],
         onResult:async()=>{events.push('register');if(config.registrationFails)throw new Error('save failed');},
         isBusy:()=>false,isReady:()=>true,getConversationId:()=> 'conversation',
@@ -165,4 +165,23 @@ test('existing output approval carries overwrite policy and the same local snaps
     const h=setup(false,{output:{mode:'existing',column_id:'result'}});await h.start();await h.apply();
     assert.equal(h.writes,1);assert.equal(h.bodies.find(x=>x.url.endsWith('/approve')).body.overwrite,'allow');
     assert(h.requests.some(x=>x.endsWith('/complete')));
+});
+
+
+test('confirmed approval followed by validation failure records no write and allows a fresh request',async()=>{
+ const config={movedAfterApproval:true};const h=setup(false,config);
+ await h.start();await h.apply();await h.apply();
+ assert.equal(h.writes,0);assert.equal(h.offer,false);
+ assert(h.requests.some(url=>url.endsWith('/not-applied')));
+ assert(!h.requests.some(url=>url.endsWith('/unknown')));
+ assert.match(h.messages.at(-1),/셀은 변경하지 않았어/);
+ config.movedAfterApproval=false;await h.start();await h.apply();
+ assert.equal(h.writes,1);assert(h.requests.at(-1).endsWith('/complete'));
+});
+test('lost no-write report retains uncertainty and never repeats approval or write',async()=>{
+ const h=setup(false,{movedAfterApproval:true,failAt:'not-applied'});
+ await h.start();await h.apply();await h.apply();
+ assert.equal(h.writes,0);assert.equal(h.requests.filter(url=>url.endsWith('/approve')).length,1);
+ assert(h.requests.some(url=>url.endsWith('/unknown')));
+ assert.match(h.messages.at(-1),/쓰기 결과 확인/);
 });

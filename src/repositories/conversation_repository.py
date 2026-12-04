@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from services.chat.state import WorkFlowState
 from services.investigation.schemas import InvestigationState
-from services.errors import ConflictError, NotFoundError
+from services.errors import ConflictError, NotFoundError, ServiceError
 
 
 class ConversationNotFound(Exception):
@@ -23,6 +23,7 @@ class StoredTurn:
     review_sheets: list[dict] = field(default_factory=list)
     advice_requested: bool = False
     recommendation_progress: str | None = None
+    failure_type: type[ServiceError] | None = None
     model_question: str | None = None
     model_answer: str | None = None
 

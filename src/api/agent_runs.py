@@ -32,7 +32,9 @@ async def advance(conversation_id: UUID, run_id: UUID, payload: Advance, request
                   error_type=type(error).__name__, error_message=str(error),
                   elapsed_ms=round((perf_counter() - started) * 1000))
         raise
-    log_event("agent.advance.completed", **ids, origin_request_id=result.get("origin_request_id"), result=result,
+    log_event("agent.advance.failed" if result["status"] == "FAILED" else "agent.advance.completed",
+              level="ERROR" if result["status"] == "FAILED" else "INFO",
+              **ids, origin_request_id=result.get("origin_request_id"), result=result,
               elapsed_ms=round((perf_counter() - started) * 1000))
     return result
 
@@ -53,7 +55,7 @@ async def pause(conversation_id: UUID, run_id: UUID, request: Request, payload: 
         service.find_run(conversation, run_id)
         if conversation.active_agent_run_id == str(run_id):
             run = service.find_run(conversation, run_id)
-            if run.status not in {"UNKNOWN", "CANCELLED", "COMPLETED"}:
+            if run.status not in {"UNKNOWN", "CANCELLED", "COMPLETED", "FAILED"}:
                 run.status = "PAUSED"
                 run.answer = payload.message if payload and payload.message else "실행을 보류했습니다. 최신 값을 확인하고 채팅으로 이어가세요."
         return service.public(service.find_run(conversation, run_id))

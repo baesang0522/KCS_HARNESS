@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 from langchain_core.messages import AIMessage, ToolMessage
 from pydantic import ValidationError
+from services.errors import ModelProcessingError
 from agents.request_tools import build_request_tools
 from agents.request_graph import run_request_graph, resolve_named_output
 from services.operations.schemas import OperationOutput
@@ -89,7 +90,6 @@ class OutputValidationTests(unittest.IsolatedAsyncioTestCase):
         feedback=[m.content for m in model.ainvoke.call_args.args[0] if isinstance(m,ToolMessage)]
         self.assertIn('output:',feedback[-1]);self.assertIn('{"mode":"new"}',feedback[-1])
         model.ainvoke=AsyncMock(side_effect=[reply([],'3'),reply([],'4')])
-        with patch('builtins.print'):
-            failed=await run_request_graph(runtime,[],self.context)
-        self.assertEqual(failed['intent'],'clarify');self.assertIn('저장 위치 설정',failed['answer'])
-        self.assertNotIn('이해하지',failed['answer'])
+        with patch('builtins.print'), self.assertRaisesRegex(ModelProcessingError, '저장 위치 설정'):
+            await run_request_graph(runtime,[],self.context)
+        self.assertEqual(model.ainvoke.await_count, 2)

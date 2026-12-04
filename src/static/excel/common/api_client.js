@@ -19,6 +19,7 @@
                 : "서버 요청에 실패했습니다. 잠시 후 다시 시도하세요. (HTTP " + response.status + ")";
             var error = new Error(detail);
             error.status = response.status;
+            error.failed = !!(data && data.failed === true);
             throw error;
         }
         if (!data || typeof data !== "object") {

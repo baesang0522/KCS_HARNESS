@@ -5,7 +5,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from repositories.conversation_repository import ConversationNotFound
-from services.errors import DocumentError, ConflictError, ModelProcessingError, NotFoundError
+from services.errors import DocumentError, ConflictError, ModelProcessingError, NotFoundError, InternalProcessingError, INTERNAL_ERROR
 
 
 def validation_message(error: ValueError | RequestValidationError) -> str:
@@ -35,4 +35,17 @@ async def service_error_response(request: Request, error: Exception):
     if isinstance(error, ConversationNotFound):
         return JSONResponse(status_code=404, content={"detail": "대화가 없습니다. 새 대화를 시작하세요."})
     status = {DocumentError: 422, NotFoundError: 404, ConflictError: 409, ModelProcessingError: 502}.get(type(error), 500)
-    return JSONResponse(status_code=status, content={"detail": str(error)})
+    if isinstance(error, ModelProcessingError):
+        status = 502
+    content = {"detail": str(error)}
+    if isinstance(error, (ModelProcessingError, InternalProcessingError)):
+        content["failed"] = True
+    return JSONResponse(status_code=status, content=content)
+
+
+async def internal_error_response(request: Request, error: Exception):
+    from services.debug_log import log_event
+    log_event("request.failed", level="ERROR", endpoint=request.url.path,
+              error_type=type(error).__name__, error_message=INTERNAL_ERROR)
+    # 쓰기 승인·완료 응답에서 발생한 예외일 수 있어 미쓰기 또는 재실행 가능으로 표시하지 않는다.
+    return JSONResponse(status_code=500, content={"detail": INTERNAL_ERROR})

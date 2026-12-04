@@ -3,16 +3,14 @@ import logging
 from uuid import UUID
 from pydantic import ValidationError
 
-from services.errors import ConflictError, NotFoundError
+from services.errors import ConflictError, NotFoundError, processing_error
+from services.debug_log import log_event
 from services.formula.planner import generate_formula_plan, validate_output_scope
 from services.formula.schemas import (
     CreateFormulaJobRequest, FormulaAction, FormulaApprovalRequest, FormulaPlan,
     FormulaConversationMessage, FormulaHistoryEntry, FormulaPlanningContext,
     FormulaPreview, FormulaJob, FormulaCompletion, range_bounds,
 )
-
-
-logger = logging.getLogger(__name__)
 
 
 def find_formula_job(formula_jobs: dict, formula_job_id: UUID) -> FormulaJob:
@@ -151,7 +149,6 @@ async def plan_formula_job(formula_job_id: UUID, formula_jobs: dict, runtime) ->
         formula_job.error = "수식 계획 생성이 중단됐습니다. 다시 시도하세요."
         raise
     except ValidationError as error:
-        logger.exception("수식 계획 검증 실패: formula_job_id=%s", formula_job_id)
         formula_job.status = "FAILED"
         if any(item["type"] == "json_invalid" for item in error.errors()):
             formula_job.error = "AI의 수식 계획 응답을 JSON으로 읽지 못했습니다. 자동 재생성 후에도 형식 오류가 남아 중단했습니다. 셀은 변경하지 않았습니다. 다시 요청하세요."
@@ -159,10 +156,15 @@ async def plan_formula_job(formula_job_id: UUID, formula_jobs: dict, runtime) ->
             formula_job.error = "AI가 만든 결과 범위들의 시작·끝 행이 서로 달라 실행을 중단했습니다. 셀은 변경하지 않았습니다. 수식 계획을 다시 요청하세요."
         else:
             formula_job.error = "AI가 만든 수식 계획의 형식이나 범위가 올바르지 않아 실행을 중단했습니다. 셀은 변경하지 않았습니다. 수식 계획을 다시 요청하세요."
-    except Exception:
-        logger.exception("수식 계획 생성 실패: formula_job_id=%s", formula_job_id)
+    except Exception as error:
         formula_job.status = "FAILED"
-        formula_job.error = "수식 계획을 생성하지 못했습니다. 셀은 변경하지 않았습니다. 잠시 후 다시 요청하세요."
+        formula_job.error = str(processing_error(error)) + " 이번 계획에서는 셀을 변경하지 않았어."
+        log_event("formula.plan.failed", level="ERROR", job_id=str(formula_job_id),
+                  conversation_id=str(formula_job.source.conversation_id),
+                  origin_request_id=str(formula_job.source.origin_request_id) if formula_job.source.origin_request_id else None,
+                  stage="planning", error_type=type(error).__name__, error_message=formula_job.error)
+    if formula_job.status == "FAILED":
+        logging.getLogger(__name__).error("수식 계획 실패: formula_job_id=%s error=%s", formula_job_id, formula_job.error)
     return public_formula_job(formula_job)
 
 
@@ -253,4 +255,14 @@ def fail_formula_preview(formula_job_id: UUID, preview_id: UUID, error_message: 
             job.approved_preview_id is not None or job.status not in {"PREVIEW_READY", "FAILED"}):
         raise ConflictError("적용 전의 현재 수식 미리보기만 실패로 기록할 수 있습니다.")
     job.status, job.error = "FAILED", error_message
+    return public_formula_job(job)
+
+
+def formula_not_applied(formula_job_id: UUID, preview_id: UUID, error_message: str, formula_jobs: dict) -> dict:
+    job = find_formula_job(formula_jobs, formula_job_id)
+    # 승인 응답을 받은 클라이언트가 쓰기 함수 호출 전에 중단한 경우에만 사용하는 경로다.
+    if (job.approved_preview_id != preview_id or job.status not in {"APPLYING", "NOT_APPLIED"}
+            or job.write_evidence is not None):
+        raise ConflictError("쓰기 전 중단을 확인할 수 없는 실행입니다. ‘쓰기 결과 확인’에서 확인하세요.")
+    job.status, job.error = "NOT_APPLIED", error_message
     return public_formula_job(job)

@@ -341,3 +341,21 @@ test('new conversation drops the in-memory pending retry while storage failure d
     assert.equal(h.chat.isBusy(),false);assert.equal(h.node('notice').textContent,'');
     assert.equal(h.node('conversation').textContent,'');
 });
+
+
+test('confirmed analysis failure clears pending action and the next request uses current context',async()=>{
+ const h=await setup();const original=JSON.stringify(h.context);let failed=true;
+ h.reply=async url=>{
+  if(url==='/chat')return {ui_action:{type:'analyze_data',column_ids:['model']}};
+  if(failed)throw Object.assign(Error('AI가 빈 응답을 반환했어.'),{status:502,failed:true});
+  return {answer:'새 분석 완료',ui_action:null};
+ };
+ h.node('message').value='분석';await h.chat.sendMessage();
+ assert.equal(h.chat.isBusy(),false);assert.equal(JSON.stringify(h.context),original);
+ assert.equal(h.actions.length,0);assert.match(h.node('conversation').textContent,/빈 응답/);
+ const first=h.requests.find(r=>r.url==='/chat').body.request_id;
+ failed=false;h.context={...h.context,row_count:10};await h.chat.sendMessage();
+ const latest=h.requests.filter(r=>r.url==='/chat').at(-1).body;
+ assert.notEqual(latest.request_id,first);assert.equal(latest.workspace.row_count,10);
+ assert.equal(h.chat.isBusy(),false);assert.match(h.node('conversation').textContent,/새 분석 완료/);
+});
