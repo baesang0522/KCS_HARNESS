@@ -11,6 +11,7 @@ from models.llama_cpp import create_model as create_internal_model
 from models.codex_adapter import CodexModel
 from prompts.loader import load_agent_prompt
 from settings import Settings, load_settings
+from services.errors import ModelResponseError, RESPONSE_FORMAT_ERROR, EMPTY_RESPONSE_ERROR
 
 
 PROMPT_DIR = Path(__file__).resolve().parent / "prompts"
@@ -29,9 +30,11 @@ class CustomsHarness:
             SystemMessage(content=prompt),
             HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
         ])
-        if (not isinstance(response, AIMessage) or response.tool_calls
-                or not isinstance(response.content, str) or not response.content.strip()):
-            raise ValueError("모델이 유효한 답변을 반환하지 않았습니다.")
+        if (not isinstance(response, AIMessage) or response.tool_calls or response.invalid_tool_calls
+                or not isinstance(response.content, str)):
+            raise ModelResponseError(RESPONSE_FORMAT_ERROR)
+        if not response.content.strip():
+            raise ModelResponseError(EMPTY_RESPONSE_ERROR)
         # JSON 전체를 감싼 코드 블록만 벗긴다. 내용 검증은 각 호출부에서 유지한다.
         fenced = re.fullmatch(
             r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```",

@@ -3,7 +3,7 @@ import hashlib
 
 from services.errors import ConflictError, NotFoundError, processing_error
 from services.recommendation.analysis import generate_advice
-from services.debug_log import log_event
+from services.debug_log import error_details, log_event
 from models.structured import dumps
 from services.recommendation.schemas import AdviceRequest
 from services.workspace import resolve_columns
@@ -94,7 +94,7 @@ async def process_recommendation(
                 log_event("recommendation.processing_failed", level="ERROR", conversation_id=cid,
                           request_id=rid, stage="analysis", error_type=type(error).__name__,
                           cause_type=type(error.__cause__).__name__ if error.__cause__ else None,
-                          error_message=str(failure))
+                          error_message=str(failure), **error_details(error))
                 raise type(failure)(turn.answer) from error
 
             turn.answer = answer

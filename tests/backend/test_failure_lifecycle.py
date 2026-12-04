@@ -138,3 +138,55 @@ class FailureLifecycleTests(unittest.IsolatedAsyncioTestCase):
                             'insufficient_quota', 'rate_limit_exceeded') else 'unknown')
                 self.assertNotIn('private-', json.dumps(events) + str(caught.exception))
                 self.assertEqual(repo._conversations[cid].active_requests, {})
+
+    async def test_formula_real_runtime_retries_invalid_response_without_internal_error(self):
+        from runtime import CustomsHarness
+        from services.formula.schemas import CreateFormulaJobRequest, FormulaJob
+        from services.formula.service import plan_formula_job
+
+        source = CreateFormulaJobRequest(task_type='formula', conversation_id=uuid4(), formula_job_id=uuid4(),
+            instruction='수식 요청', worksheet_id='sheet', sheet_name='Sheet1', address='Sheet1!A2:A3',
+            row_start=1, row_count=2, column_start=0, column_count=1, samples=[{'cells': ['1']}])
+        good = AIMessage(content=json.dumps({'version': 1, 'summary': '질문', 'actions': [], 'clarification': '조건은?'}))
+        for invalid in (AIMessage(content=''), AIMessage(content='', tool_calls=[dict(name='unexpected', args={}, id='x')])):
+            for replies, expected in (([invalid, invalid], 'FAILED'), ([invalid, good], 'NEEDS_INPUT')):
+                model = SimpleNamespace(ainvoke=AsyncMock(side_effect=replies))
+                runtime = CustomsHarness(settings=SimpleNamespace(llm=SimpleNamespace(timeout_seconds=1)),
+                    model=model, formula_prompt='test', tools_prompt='test', recommendation_prompt='test')
+                job = FormulaJob(source=source)
+                result = await plan_formula_job(source.formula_job_id, {str(source.formula_job_id): job}, runtime)
+                self.assertEqual(result['status'], expected)
+                self.assertEqual(model.ainvoke.await_count, 2)
+                if expected == 'FAILED':
+                    self.assertIn('응답', result['error'])
+                    self.assertNotIn('내부 오류', result['error'])
+                    self.assertIsNone(job.preview)
+
+    async def test_advice_failure_preserves_safe_upstream_diagnostics(self):
+        import httpx
+        from openai import RateLimitError
+        from repositories.conversation_repository import StoredTurn
+        from services.recommendation.service import process_recommendation
+        from test_model_advice import MODEL_COLUMNS, model_data
+        from uuid import UUID
+
+        for code in ('insufficient_quota', 'rate_limit_exceeded'):
+            repo = MemoryConversationRepository()
+            cid = await repo.create()
+            payload = model_data([['synthetic', 'AB1', 'paint', 'enamel']]).model_copy(update={'conversation_id': UUID(cid)})
+            rid = str(payload.request_id)
+            workspace = dict(worksheet_id='sheet', table_id='table', task_type='model_normalization', columns=MODEL_COLUMNS)
+            repo._conversations[cid].turns.append(StoredTurn(request_id=rid, question='의견', answer='진행 중',
+                reasoning=[], request_context=workspace, ui_action=dict(type='analyze_data', column_ids=payload.column_ids)))
+            error = RateLimitError('private-body', response=httpx.Response(429,
+                request=httpx.Request('POST', 'http://private-host.test')), body={'code': code})
+            runtime = SimpleNamespace(advice_model=SimpleNamespace(ainvoke=AsyncMock(side_effect=error)), recommendation_prompt='test')
+            with patch('builtins.print') as output:
+                with self.assertRaises(ServiceError) as caught:
+                    await process_recommendation(runtime=runtime, repository=repo, payload=payload)
+            events = [json.loads(call.args[0]) for call in output.call_args_list]
+            event = next(item for item in events if item['event'] == 'recommendation.processing_failed')
+            self.assertEqual((event['request_id'], event['conversation_id']), (rid, cid))
+            self.assertEqual((event['upstream_status'], event['upstream_code']), (429, code))
+            self.assertIn('error_location', event)
+            self.assertNotIn('private-', json.dumps(events) + str(caught.exception))

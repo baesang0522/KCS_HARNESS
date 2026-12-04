@@ -9,7 +9,7 @@ from uuid import uuid4
 from langchain_core.messages import HumanMessage
 from pydantic import ValidationError
 from services.errors import ConflictError, NotFoundError, RepeatedReadError, ModelProcessingError, processing_error
-from services.debug_log import log_event
+from services.debug_log import error_details, log_event
 from services.agent_runs.schemas import AgentRun, ReadAction
 from services.similarity import SimilarityRequest, inspect_similarity
 from services.investigation.model_context import history_summary
@@ -368,7 +368,7 @@ async def advance(*, conversation, conversation_id, run_id, payload, runtime, op
         log_event("agent.repeat_blocked", **ids, answer=run.answer)
     except Exception as error:
         log_event("agent.failed", level="ERROR", **ids, step=run.step,
-                  error_type=type(error).__name__, error_message=str(processing_error(error)))
+                  error_type=type(error).__name__, error_message=str(processing_error(error)), **error_details(error))
         try:
             job = job_for(run, operation_jobs, formula_jobs)
         except ConflictError:

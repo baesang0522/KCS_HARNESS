@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from langchain_core.messages import AIMessage, ToolMessage
-from services.errors import ModelProcessingError, TOOL_SETTINGS_ERROR, RESPONSE_FORMAT_ERROR, EMPTY_RESPONSE_ERROR
+from services.errors import ModelProcessingError, ModelResponseError, TOOL_SETTINGS_ERROR, RESPONSE_FORMAT_ERROR, EMPTY_RESPONSE_ERROR
 from services.debug_log import log_event
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
@@ -105,10 +105,10 @@ class CodexModel:
                 "name": result["name"], "args": args, "id": call_id,
             }])
         if not isinstance(result, dict) or set(result) != {"answer"}:
-            raise ModelProcessingError(RESPONSE_FORMAT_ERROR)
+            raise ModelResponseError(RESPONSE_FORMAT_ERROR)
         answer = result["answer"]
         if not isinstance(answer, str) or not answer.strip():
-            raise ModelProcessingError(EMPTY_RESPONSE_ERROR)
+            raise ModelResponseError(EMPTY_RESPONSE_ERROR)
         return AIMessage(content=answer)
 
     async def _execute(self, prompt, schema):
@@ -160,6 +160,6 @@ class CodexModel:
             try:
                 result = json.loads(output_path.read_text(encoding="utf-8"))
             except (FileNotFoundError, json.JSONDecodeError) as error:
-                raise ModelProcessingError(RESPONSE_FORMAT_ERROR) from error
+                raise ModelResponseError(RESPONSE_FORMAT_ERROR) from error
 
         return result

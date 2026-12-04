@@ -4,7 +4,7 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from services.errors import ConflictError, NotFoundError, processing_error
-from services.debug_log import log_event
+from services.debug_log import error_details, log_event
 from services.formula.planner import generate_formula_plan, validate_output_scope
 from services.formula.schemas import (
     CreateFormulaJobRequest, FormulaAction, FormulaApprovalRequest, FormulaPlan,
@@ -162,7 +162,7 @@ async def plan_formula_job(formula_job_id: UUID, formula_jobs: dict, runtime) ->
         log_event("formula.plan.failed", level="ERROR", job_id=str(formula_job_id),
                   conversation_id=str(formula_job.source.conversation_id),
                   origin_request_id=str(formula_job.source.origin_request_id) if formula_job.source.origin_request_id else None,
-                  stage="planning", error_type=type(error).__name__, error_message=formula_job.error)
+                  stage="planning", error_type=type(error).__name__, error_message=formula_job.error, **error_details(error))
     if formula_job.status == "FAILED":
         logging.getLogger(__name__).error("수식 계획 실패: formula_job_id=%s error=%s", formula_job_id, formula_job.error)
     return public_formula_job(formula_job)

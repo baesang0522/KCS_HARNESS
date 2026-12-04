@@ -31,6 +31,10 @@ class ModelProcessingError(ServiceError):
     pass
 
 
+class ModelResponseError(ModelProcessingError):
+    """모델 응답 검증 실패. 호출자가 기존 응답 수정 재시도를 적용할 수 있다."""
+
+
 class InternalProcessingError(ServiceError):
     pass
 

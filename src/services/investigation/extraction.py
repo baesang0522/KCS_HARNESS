@@ -8,7 +8,7 @@ from services.documents.chunks import flatten_sources, group_sources, next_sourc
 from services.documents.service import find_document
 from services.documents.tables import is_model_table, split_company_name
 from services.errors import ConflictError, ModelProcessingError, processing_error
-from services.debug_log import log_event
+from services.debug_log import error_details, log_event
 from models.structured import OutputLengthError, ask
 from services.investigation.schemas import CatalogExtraction, CatalogRule, Condition, Evidence, Extraction, ItemTarget, SupplierTarget
 from services.investigation.catalog import split_catalog, apply_catalog_rules
@@ -110,7 +110,7 @@ async def extract_conditions(conversation, payload, runtime, request_id):
                 except Exception as error:
                     failure = processing_error(error)
                     log_event("pdf.model.failed", level="ERROR", **ids, stage="conditions", offset=offset,
-                              error_type=type(error).__name__, error_message=str(failure))
+                              error_type=type(error).__name__, error_message=str(failure), **error_details(error))
                     raise type(failure)(str(failure) + " PDF와 기존 검토 내용은 유지했으며 새 조건은 저장하지 않았어.") from error
             available = {(item["page_number"], item["source_id"]): item for item in [*context, *batch]}
             current = {(item["page_number"], item["source_id"]) for item in batch}
