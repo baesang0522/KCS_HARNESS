@@ -7,8 +7,8 @@ from prompts.loader import load_agent_prompt
 from services.documents.chunks import flatten_sources, group_sources, next_source_chunk
 from services.documents.service import find_document
 from services.documents.tables import is_model_table, split_company_name
-from services.errors import ConflictError, ModelProcessingError
-from services.debug_log import log_event
+from services.errors import ConflictError, ModelProcessingError, processing_error
+from services.debug_log import error_details, log_event
 from models.structured import OutputLengthError, ask
 from services.investigation.schemas import CatalogExtraction, CatalogRule, Condition, Evidence, Extraction, ItemTarget, SupplierTarget
 from services.investigation.catalog import split_catalog, apply_catalog_rules
@@ -73,7 +73,7 @@ async def extract_conditions(conversation, payload, runtime, request_id):
                     "direct_conditions_count": len(table_conditions)}
             try:
                 batch = next_source_chunk(entries, offset, prompt, base, schema)
-            except ValueError as error:
+            except (ValueError, ModelProcessingError) as error:
                 raise ModelProcessingError("이어 읽을 공통 근거를 AI 요청에 구성하지 못했습니다. 조건은 저장하지 않았습니다. 다시 읽어 주세요.") from error
             batch = batch[:chunk_size]
             while True:
@@ -108,7 +108,10 @@ async def extract_conditions(conversation, payload, runtime, request_id):
                         "PDF 추출 중 모델 응답 대기가 시간 초과로 중단됐습니다. "
                         "조건은 저장하지 않았습니다. 내부 모델 서버의 응답 상태를 확인해 주세요.") from error
                 except Exception as error:
-                    raise ModelProcessingError("조사 조건 응답을 확인하지 못했습니다. 조건은 저장하지 않았습니다. 다시 읽어 주세요.") from error
+                    failure = processing_error(error)
+                    log_event("pdf.model.failed", level="ERROR", **ids, stage="conditions", offset=offset,
+                              error_type=type(error).__name__, error_message=str(failure), **error_details(error))
+                    raise type(failure)(str(failure) + " PDF와 기존 검토 내용은 유지했으며 새 조건은 저장하지 않았어.") from error
             available = {(item["page_number"], item["source_id"]): item for item in [*context, *batch]}
             current = {(item["page_number"], item["source_id"]) for item in batch}
             for candidate in [*extracted.conditions, *getattr(extracted, "table_rules", [])]:

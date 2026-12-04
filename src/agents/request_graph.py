@@ -19,9 +19,9 @@ from pydantic import ValidationError
 
 from agents.request_tools import build_request_tools
 from agents.review_target import check_review_tool, ReviewTargetError
-from services.errors import MODEL_RESPONSE_ERROR
+from services.errors import ModelProcessingError, TOOL_SETTINGS_ERROR, processing_error
 from services.errors import RepeatedReadError
-from services.debug_log import log_event
+from services.debug_log import error_details, log_event
 from services.investigation.model_context import model_task_context
 from agents.tools.pdf_lookup import build_pdf_lookup_tools
 
@@ -30,15 +30,6 @@ class RequestState(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages]
     failures: int
     decision: dict | None
-
-
-def clarification(answer: str) -> dict:
-    return {
-        "intent": "clarify",
-        "task_type": None,
-        "operation": None,
-        "answer": answer,
-    }
 
 
 def resolve_named_output(arguments, task_context):
@@ -131,10 +122,10 @@ async def run_request_graph(runtime, messages, task_context: dict, *, log_contex
         try:
             reply = await model.ainvoke(state["messages"])
             if not isinstance(reply, AIMessage):
-                raise ValueError(MODEL_RESPONSE_ERROR)
+                raise ModelProcessingError(TOOL_SETTINGS_ERROR)
         except Exception as error:
             log_event("model.failed", level="ERROR", **ids,
-                      error_type=type(error).__name__, error_message=str(error),
+                      error_type=type(error).__name__, error_message=str(processing_error(error)), **error_details(error),
                       elapsed_ms=round((perf_counter() - started) * 1000))
             raise
         log_event("model.completed", **ids, tool_calls=reply.tool_calls,
@@ -145,11 +136,7 @@ async def run_request_graph(runtime, messages, task_context: dict, *, log_contex
         if reply.invalid_tool_calls:
             log_event("model.invalid_tool_calls", level="WARNING", **ids,
                       invalid_tool_calls=reply.invalid_tool_calls)
-            return {
-                "decision": clarification(
-                    MODEL_RESPONSE_ERROR
-                ),
-            }
+            raise ModelProcessingError(TOOL_SETTINGS_ERROR)
 
         if reply.tool_calls:
             return {"messages": [reply]}
@@ -157,11 +144,7 @@ async def run_request_graph(runtime, messages, task_context: dict, *, log_contex
         log_event("model.missing_tool_call", level="WARNING", **ids,
                   finish_reason=reply.response_metadata.get("finish_reason"), content=reply.content)
 
-        return {
-            "decision": clarification(
-                MODEL_RESPONSE_ERROR
-            ),
-        }
+        raise ModelProcessingError(TOOL_SETTINGS_ERROR)
 
     async def run_tool(state: RequestState):
         calls = state["messages"][-1].tool_calls
@@ -169,11 +152,7 @@ async def run_request_graph(runtime, messages, task_context: dict, *, log_contex
         if len(calls) != 1:
             log_event("tool.rejected", level="WARNING", **ids, tool_calls=calls,
                       reason="한 번에 하나의 도구만 호출할 수 있습니다.")
-            return {
-                "decision": clarification(
-                    MODEL_RESPONSE_ERROR
-                ),
-            }
+            raise ModelProcessingError(TOOL_SETTINGS_ERROR)
 
         call = calls[0]
         tool_ids = {**ids, "tool_call_id": call["id"], "tool_name": call["name"],
@@ -212,18 +191,14 @@ async def run_request_graph(runtime, messages, task_context: dict, *, log_contex
                         part.endswith("_column_id") or part.endswith("_column_ids"))
                     for item in error.errors(include_input=False) for part in item["loc"]
                 ):
-                    return {"decision": clarification("AI가 현재 작업표의 열 식별자를 올바른 형식으로 지정하지 못해 이번 단계를 진행하지 못했어. 이번 단계에서는 셀을 변경하지 않았어.")}
+                    raise ModelProcessingError("AI가 현재 작업표의 열 식별자를 올바른 형식으로 지정하지 못해 이번 단계를 진행하지 못했어. 이번 단계에서는 셀을 변경하지 않았어. 대상 열을 확인해 줘.") from error
                 if isinstance(error, ValidationError) and any("output" in item["loc"] for item in error.errors(include_input=False)):
-                    return {"decision": clarification("결과 저장 위치 설정의 형식이 잘못되어 작업을 시작하지 못했어. 셀은 변경하지 않았어.")}
+                    raise ModelProcessingError("결과 저장 위치 설정의 형식이 잘못되어 작업을 시작하지 못했어. 이번 단계에서는 셀을 변경하지 않았어. 저장 위치를 확인해 줘.") from error
                 if isinstance(error, RepeatedReadError):
                     raise
                 if isinstance(error, ReviewTargetError):
-                    return {"decision": clarification(error.answer)}
-                return {
-                    "decision": clarification(
-                        MODEL_RESPONSE_ERROR
-                    ),
-                }
+                    raise ModelProcessingError(error.answer) from error
+                raise ModelProcessingError(TOOL_SETTINGS_ERROR) from error
 
             if isinstance(error, ValidationError):
                 detail = "; ".join(
@@ -249,7 +224,7 @@ async def run_request_graph(runtime, messages, task_context: dict, *, log_contex
 
         except Exception as error:
             log_event("tool.failed", level="ERROR", **tool_ids,
-                      error_type=type(error).__name__, error_message=str(error), will_retry=False,
+                      error_type=type(error).__name__, error_message=str(processing_error(error)), **error_details(error), will_retry=False,
                       elapsed_ms=round((perf_counter() - started) * 1000))
             raise
 

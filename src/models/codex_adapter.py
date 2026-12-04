@@ -1,11 +1,14 @@
 import asyncio
 import json
+import re
 import tempfile
 from copy import copy
 from pathlib import Path
 from uuid import uuid4
 
 from langchain_core.messages import AIMessage, ToolMessage
+from services.errors import ModelProcessingError, ModelResponseError, TOOL_SETTINGS_ERROR, RESPONSE_FORMAT_ERROR, EMPTY_RESPONSE_ERROR
+from services.debug_log import log_event
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
 
@@ -15,6 +18,22 @@ OUTPUT_SCHEMA = {
     "required": ["answer"],
     "additionalProperties": False,
 }
+
+def cli_failure(stderr):
+    # CLI 원문에는 인증정보·입력 데이터가 섞일 수 있어 고정된 분류와 안내만 남긴다.
+    diagnostic = stderr.decode("utf-8", errors="replace").lower()
+    for reason, pattern, message in (
+        ("authentication", r"\b(?:401|403)\b|authentication|unauthorized|unauthenticated|not logged in|invalid[_ ]api[_ ]key",
+         "AI 실행기 인증에 실패했어. 로그인 상태와 사용 권한을 확인해 줘."),
+        ("usage_limit", r"\b429\b|quota|usage[_ ]limit|rate[_ -]?limit",
+         "AI 실행기 사용 한도를 초과했어. 사용량과 재개 가능 시간을 확인해 줘."),
+        ("connection", r"connection (?:refused|reset)|could not resolve|failed to connect|dns error|error sending request",
+         "AI 실행기 연결에 실패했어. 네트워크와 서비스 연결 상태를 확인해 줘."),
+    ):
+        if re.search(pattern, diagnostic):
+            return reason, message
+    return "execution", "AI 실행기가 요청을 처리하지 못했어. 실행기의 연결·인증·사용 한도를 확인해 줘."
+
 
 class CodexModel:
     def __init__(self, model:str, timeout_seconds: float = 120, reasoning_effort: str | None = None):
@@ -71,7 +90,7 @@ class CodexModel:
                     or not isinstance(result["name"], str)
                     or result["name"] not in {tool["name"] for tool in tools}
                     or not isinstance(result["arguments"], str)):
-                raise ValueError("Codex 도구 응답 형식이 올바르지 않습니다.")
+                raise ModelProcessingError(TOOL_SETTINGS_ERROR)
             call_id = str(uuid4())
             try:
                 args = json.loads(result["arguments"])
@@ -86,10 +105,10 @@ class CodexModel:
                 "name": result["name"], "args": args, "id": call_id,
             }])
         if not isinstance(result, dict) or set(result) != {"answer"}:
-            raise ValueError("Codex 응답 형식이 올바르지 않습니다.")
+            raise ModelResponseError(RESPONSE_FORMAT_ERROR)
         answer = result["answer"]
         if not isinstance(answer, str) or not answer.strip():
-            raise ValueError("Codex 답변이 비어 있습니다.")
+            raise ModelResponseError(EMPTY_RESPONSE_ERROR)
         return AIMessage(content=answer)
 
     async def _execute(self, prompt, schema):
@@ -134,11 +153,13 @@ class CodexModel:
                 raise
 
             if process.returncode != 0:
-                detail = stderr.decode("utf-8", errors="replace")
-                raise RuntimeError(f"Codex 실행 실패: {detail[-2000:]}")
+                reason, message = cli_failure(stderr)
+                log_event("codex.failed", level="ERROR", exit_code=process.returncode, reason=reason)
+                raise ModelProcessingError(message)
 
-            result = json.loads(
-                output_path.read_text(encoding="utf-8")
-            )
+            try:
+                result = json.loads(output_path.read_text(encoding="utf-8"))
+            except (FileNotFoundError, json.JSONDecodeError) as error:
+                raise ModelResponseError(RESPONSE_FORMAT_ERROR) from error
 
         return result

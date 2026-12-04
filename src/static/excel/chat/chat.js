@@ -312,12 +312,12 @@
                     await reportStop(run);
                     return false;
                 }
-                // 422는 모델 실행 전 입력 검증 실패. 오래된 작업 문맥으로 재시도하지 않는다.
-                if (error.status === 422) { pendingRequest = null; pendingBubble = null; }
+                // 서버가 실패를 확정한 요청은 오래된 문맥·동작을 재사용하지 않는다.
+                if (error.status === 422 || error.failed) { pendingRequest = null; pendingBubble = null; }
                 if (!pendingRequest) pendingBubble = null;
                 options.closeTaskCards();
                 appendMessage('assistant', error.message);
-                notice.textContent = '같은 내용으로 다시 보내거나 다른 질문을 입력할 수 있습니다.';
+                notice.textContent = '위 안내를 확인한 뒤 다음 요청을 입력할 수 있습니다.';
                 message.value = value;
 
             } finally {

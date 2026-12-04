@@ -7,8 +7,9 @@ from copy import deepcopy
 from time import monotonic
 from uuid import uuid4
 from langchain_core.messages import HumanMessage
-from services.errors import ConflictError, NotFoundError, RepeatedReadError
-from services.debug_log import log_event
+from pydantic import ValidationError
+from services.errors import ConflictError, NotFoundError, RepeatedReadError, ModelProcessingError, processing_error
+from services.debug_log import error_details, log_event
 from services.agent_runs.schemas import AgentRun, ReadAction
 from services.similarity import SimilarityRequest, inspect_similarity
 from services.investigation.model_context import history_summary
@@ -49,7 +50,7 @@ def active_context(conversation, workspace):
 
 def pause_active(conversation):
     run = conversation.agent_runs.get(conversation.active_agent_run_id)
-    if run and run.status not in {"COMPLETED", "CANCELLED", "UNKNOWN"}:
+    if run and run.status not in {"COMPLETED", "CANCELLED", "UNKNOWN", "FAILED"}:
         run.status = "PAUSED"
         run.answer = "수동 작업 후 ‘이전 목표를 이어가줘’라고 요청하면 최신 값으로 이어갑니다."
 
@@ -146,26 +147,31 @@ def read_result(action, receipt, workspace):
     spec = ReadAction.model_validate(action["read"])
     rows = receipt.rows
     if rows is None:
-        raise ValueError("Excel의 실제 읽기 결과가 없습니다.")
+        raise ModelProcessingError("Excel의 실제 읽기 결과가 없습니다.")
     if len(rows) > workspace["row_count"] or len({r.identity for r in rows}) != len(rows) or len({r.excel_row for r in rows}) != len(rows):
-        raise ValueError("읽기 결과의 행 수 또는 행 ID가 올바르지 않습니다.")
+        raise ModelProcessingError("읽기 결과의 행 수 또는 행 ID가 올바르지 않습니다.")
     if workspace.get("row_start") is not None and any(
         row.excel_row <= workspace["row_start"] or row.excel_row > workspace["row_start"] + workspace["row_count"] for row in rows
     ):
-        raise ValueError("읽기 결과에 현재 범위 밖의 행이 있습니다.")
+        raise ModelProcessingError("읽기 결과에 현재 범위 밖의 행이 있습니다.")
     known = {column["column_id"] for column in workspace["columns"]}
     if not set(spec.column_ids + ([spec.condition.column_id] if spec.condition else [])) <= known:
-        raise ValueError("읽기 대상 열이 삭제되었습니다.")
+        raise ModelProcessingError("읽기 대상 열이 삭제되었습니다.")
     if any(len(row.values) != len(spec.column_ids) or any(len(value) > 32767 for value in row.values) for row in rows):
-        raise ValueError("읽기 결과의 열 수 또는 셀 값이 올바르지 않습니다.")
+        raise ModelProcessingError("읽기 결과의 열 수 또는 셀 값이 올바르지 않습니다.")
     result = {"kind": "similarity" if spec.similarity else "read", "column_ids": spec.column_ids,
               "row_count": len(rows), "condition": spec.condition.model_dump() if spec.condition else None,
               "row_filter": workspace.get("row_filter")}
     if spec.similarity:
-        result.update(inspect_similarity(SimilarityRequest(settings=spec.similarity, rows=[{
-            "excel_row": row.excel_row, "value": row.values[0],
-            "group": row.values[1] if spec.similarity.group_column_id else "",
-        } for row in rows])) if rows else {"rows": [], "input_rows": 0, "skipped_rows": 0, "unique_values": 0, "pair_count": 0})
+        try:
+            result.update(inspect_similarity(SimilarityRequest(settings=spec.similarity, rows=[{
+                "excel_row": row.excel_row, "value": row.values[0],
+                "group": row.values[1] if spec.similarity.group_column_id else "",
+            } for row in rows])) if rows else {"rows": [], "input_rows": 0, "skipped_rows": 0, "unique_values": 0, "pair_count": 0})
+        except ValidationError as error:
+            raise ModelProcessingError("; ".join(item["msg"] for item in error.errors(include_input=False))) from error
+        except ValueError as error:
+            raise ModelProcessingError(str(error)) from error
     else:
         groups = {}
         for row in rows:
@@ -196,6 +202,9 @@ def reconcile_job(run, operation_jobs, formula_jobs):
     run.observation = job_observation(run.step["job"], job)
     if job.status not in {"APPLIED", "NO_CHANGE"}:
         run.status, run.answer = "FAILED", "작업이 완료되지 않았습니다. 결과를 확인한 뒤 이어갈 내용을 알려주세요."
+        if run.history:
+            run.answer += f" 앞서 완료한 {len(run.history)}개 단계의 결과는 유지했어."
+        run.step = None
         return True
     run.history.append({"kind": link["kind"], "job_id": link["job_id"], "status": job.status})
     run.step = None
@@ -249,6 +258,12 @@ async def advance(*, conversation, conversation_id, run_id, payload, runtime, op
                 run.observation = job_observation(run.step["job"], job)
             run.status = "UNKNOWN" if receipt.status == "UNKNOWN" or job and job.status in {"APPLYING", "UNKNOWN"} else "FAILED"
             run.answer = receipt.message or "실행 결과를 확인하지 못했습니다. 자동 재실행하지 않습니다."
+            if run.status == "FAILED" and (job is None or job.status not in {"APPLIED", "NO_CHANGE"}):
+                if job and job.status in {"CREATED", "PREVIEW_READY", "NEEDS_INPUT"}:
+                    job.status = "FAILED"
+                run.step = None
+            if run.history:
+                run.answer += f" 앞서 완료한 {len(run.history)}개 단계의 결과는 유지했어."
             return public(run)
         if run.step and run.step.get("job"):
             automatic = run.step["action"].get("auto_apply", False)
@@ -272,7 +287,7 @@ async def advance(*, conversation, conversation_id, run_id, payload, runtime, op
                 run.read_results.clear()
                 run.observation = {"kind": "scope", "row_filter": workspace.get("row_filter"), "message": receipt.message}
             else:
-                raise ValueError("실제 정제·수식 실행 기록 없이 완료할 수 없습니다.")
+                raise ModelProcessingError("실제 정제·수식 실행 기록 없이 완료할 수 없습니다.")
             run.step, run.status = None, "READY"
         elif run.status == "WAITING_USER":
             return public(run)
@@ -307,17 +322,21 @@ async def advance(*, conversation, conversation_id, run_id, payload, runtime, op
             automatic = decision["intent"] == "apply_group"
             if automatic:
                 if not run.code_grouping_request:
-                    raise ValueError("현재 요청에는 대표 부호로 그룹을 연결하는 지시가 없습니다.")
+                    raise ModelProcessingError("현재 요청에는 대표 부호로 그룹을 연결하는 지시가 없습니다.")
                 decision = {**decision, "intent": "operation"}
-            parsed = RequestDecision.model_validate(decision, context={"workspace_task_type": workspace["task_type"]})
+            try:
+                parsed = RequestDecision.model_validate(decision, context={"workspace_task_type": workspace["task_type"]})
+            except ValueError as error:
+                from services.errors import TOOL_SETTINGS_ERROR
+                raise ModelProcessingError(TOOL_SETTINGS_ERROR) from error
             if parsed.intent in {"general", "clarify"}:
                 if parsed.intent == "general" and run.observation is None and not history_summary(context):
-                    raise ValueError("실제 실행 결과 없이 목표를 완료할 수 없습니다. 최신 값을 읽어야 합니다.")
+                    raise ModelProcessingError("실제 실행 결과 없이 목표를 완료할 수 없습니다. 최신 값을 읽어야 합니다.")
                 run.status = "COMPLETED" if parsed.intent == "general" else "WAITING_USER"
                 run.answer, run.step = parsed.answer, None
                 return public(run)
             if parsed.intent == "start_task" and parsed.task_type != "formula":
-                raise ValueError("목표 실행 중에는 새 작업표를 자동으로 만들지 않습니다.")
+                raise ModelProcessingError("목표 실행 중에는 새 작업표를 자동으로 만들지 않습니다.")
             if parsed.intent in {"operation", "start_task"}:
                 from services.execution_history import same_formula_workspace
                 uncertain = any(job.status in {"APPLYING", "UNKNOWN"} and
@@ -331,7 +350,7 @@ async def advance(*, conversation, conversation_id, run_id, payload, runtime, op
             if automatic:
                 action["auto_apply"] = True
             if action is None or action["type"] not in {"configure_operation", "confirm_selection", "change_scope"}:
-                raise ValueError("이 도구는 목표 실행에 연결되지 않았습니다. 수동 작업 후 이어가세요.")
+                raise ModelProcessingError("이 도구는 목표 실행에 연결되지 않았습니다. 수동 작업 후 이어가세요.")
         key = fingerprint(action)
         if key in run.seen:
             run.status, run.answer = "PAUSED", "같은 행동이 반복되어 멈췄습니다. 결과를 확인하고 다음 조건을 알려주세요."
@@ -349,7 +368,23 @@ async def advance(*, conversation, conversation_id, run_id, payload, runtime, op
         log_event("agent.repeat_blocked", **ids, answer=run.answer)
     except Exception as error:
         log_event("agent.failed", level="ERROR", **ids, step=run.step,
-                  error_type=type(error).__name__, error_message=str(error))
-        run.status = "FAILED"
-        run.answer = "조사 실행을 멈췄습니다. " + ("자동 진행 시간 한도를 넘었습니다." if isinstance(error, TimeoutError) else str(error))
+                  error_type=type(error).__name__, error_message=str(processing_error(error)), **error_details(error))
+        try:
+            job = job_for(run, operation_jobs, formula_jobs)
+        except ConflictError:
+            run.status, run.answer = "UNKNOWN", "연결된 실행 기록을 확인하지 못했어. ‘쓰기 결과 확인’에서 확인해 줘. 자동으로 다시 쓰지 않아."
+            return public(run)
+        if job and job.status in {"APPLYING", "UNKNOWN", "APPLIED", "NO_CHANGE"}:
+            run.status, run.answer = "UNKNOWN", "쓰기 완료 여부를 확인하지 못했어. ‘쓰기 결과 확인’에서 확인해 줘. 자동으로 다시 쓰지 않아."
+        else:
+            if job and job.status in {"CREATED", "PREVIEW_READY", "NEEDS_INPUT"}:
+                job.status = "FAILED"
+                if run.step["job"]["kind"] == "formula":
+                    job.preview = None
+            run.status, run.step = "FAILED", None
+            run.answer = str(processing_error(error))
+            if run.history:
+                run.answer += f" 앞서 완료한 {len(run.history)}개 단계의 결과는 유지했어. 실패한 후속 단계에서는 셀을 변경하지 않았어."
+            else:
+                run.answer += " 이번 단계에서는 셀을 변경하지 않았어."
     return public(run)

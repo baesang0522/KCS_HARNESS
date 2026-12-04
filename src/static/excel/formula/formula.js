@@ -141,7 +141,7 @@
         async function approveAndApply() {
             if (!preview || !targetSnapshot || applied || writeAttempted || options.isBusy()) return;
             options.setBusy(true);
-            var approvalRequested = false, recorded = false;
+            var approvalRequested = false, approvalReceived = false, writeStarted = false, recorded = false;
             try {
                 if (options.validateSource) await options.validateSource(selection, targetSnapshot);
                 await excel.validateFormulaPreview(preview, selection, targetSnapshot);
@@ -165,8 +165,10 @@
                     JSON.stringify(approved.plan.actions) !== JSON.stringify(preview.plan.actions)) {
                     throw new Error("확인한 계획과 승인된 계획이 다릅니다.");
                 }
+                approvalReceived = true;
                 if (options.validateSource) await options.validateSource(selection, targetSnapshot);
                 await excel.validateFormulaPreview(approved, selection, targetSnapshot);
+                writeStarted = true;
                 if (options.prepareOutput) await options.prepareOutput(approved, selection);
                 var result = await excel.applyFormulaPreview(approved, selection, function (label, done, total) {
                     ui.setStatus(label + " · " + done.toLocaleString() + "/" + total.toLocaleString() + "셀");
@@ -187,7 +189,20 @@
                 options.complete(result.address + " · " + result.row_count + "행에 계산 결과를 값으로 저장했습니다.",
                     {kind: "formula", job_id: formulaJob.formula_job_id, status: "SUCCEEDED"});
             } catch (error) {
-                if (approvalRequested && !recorded) {
+                var notApplied = false;
+                if (approvalReceived && !writeStarted) {
+                    try {
+                        await api.requestJson("/formula-jobs/" + formulaJob.formula_job_id + "/previews/" +
+                            preview.preview_id + "/not-applied", {method: "POST", headers: {"Content-Type": "application/json"},
+                                body: JSON.stringify({error_message: error.message})});
+                        notApplied = true;
+                        preview = targetSnapshot = null;
+                        ui.reset();
+                    } catch (statusError) {
+                        error.message += " · 쓰기 전 중단 기록을 확인하지 못했습니다.";
+                    }
+                }
+                if (approvalRequested && !recorded && !notApplied) {
                     try {
                         await api.requestJson("/formula-jobs/" + formulaJob.formula_job_id + "/previews/" +
                             preview.preview_id + "/unknown", {method: "POST", headers: {"Content-Type": "application/json"},
@@ -197,8 +212,11 @@
                     }
                 }
                 if (!approvalRequested) error.message = await failPreview(error.message);
-                options.complete((applied ? "결과값은 저장됐지만 완료 정보 처리에 실패했습니다. 다시 쓰지 마세요. " : "") + error.message,
-                    {kind: "formula", job_id: formulaJob.formula_job_id, status: approvalRequested ? "UNKNOWN" : "FAILED"});
+                var stateMessage = notApplied ? "쓰기 전에 중단했어. 셀은 변경하지 않았어. 새 미리보기를 준비해 줘. "
+                    : applied ? "결과값은 저장됐지만 완료 정보 처리에 실패했습니다. 다시 쓰지 마세요. "
+                    : approvalRequested ? "쓰기 완료 여부가 미확인이야. ‘쓰기 결과 확인’에서 확인해 줘. 자동으로 다시 쓰지 않아. " : "";
+                options.complete(stateMessage + error.message,
+                    {kind: "formula", job_id: formulaJob.formula_job_id, status: approvalRequested && !notApplied ? "UNKNOWN" : "FAILED"});
             } finally {
                 options.setBusy(false);
             }

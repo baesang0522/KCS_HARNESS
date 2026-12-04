@@ -139,7 +139,7 @@ test('new matching rows and deleted input columns mark the associated results fo
 });
 test('dependency preparation failure stops before writing cells',async()=>{
  const f=await setup(),before=structuredClone(f.sheet.cells);f.h.window.crypto={};
- await f.apply('회사');assert.deepEqual(f.sheet.cells,before);assert.match(f.node('work-status').textContent,/결과 변경 확인 기능/);
+ await f.apply('회사');assert.deepEqual(f.sheet.cells,before);assert.match(f.messages.at(-1),/결과 변경 확인 기능/);
 });
 test('partial formula output cannot clear an older whole-column review flag',async()=>{
  const f=await setup();await f.apply('회사');f.sheet.cells[1][1]='changed';await f.controller.context();

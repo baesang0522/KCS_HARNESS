@@ -167,6 +167,37 @@ class AgentTests(unittest.TestCase):
                 done=self.advance(receipt=self.receipt(state,status='UNKNOWN' if status=='APPLIED' else 'FAILED',message='저장 실패'))
                 self.assertIn(done['status'],['FAILED','UNKNOWN']);self.assertEqual(len(self.calls),count)
 
+    def test_later_model_failure_preserves_completed_step_scope_and_allows_new_request(self):
+        self.start(); state = self.write_step(); jid = self.create_job(state)
+        job = self.app.state.operation_jobs[jid]
+        job.status, job.result_column_ids = 'APPLIED', ['flag']
+        before = copy.deepcopy(self.agent_run.workspace)
+        with patch('agents.request_graph.run_request_graph', side_effect=RuntimeError('secret stack')):
+            result = self.advance(receipt=self.receipt(state))
+        self.assertEqual(result['status'], 'FAILED')
+        self.assertIsNone(result['step'])
+        self.assertIn('내부 오류', result['answer'])
+        self.assertIn('완료한 1개 단계', result['answer'])
+        self.assertNotIn('secret', result['answer'])
+        self.assertEqual(job.status, 'APPLIED')
+        self.assertEqual(job.result_column_ids, ['flag'])
+        self.assertEqual(result['workspace'], before)
+        self.assertEqual(len(self.agent_run.history), 1)
+        self.chat('resume_agent', {}, '완료한 결과를 두고 계속해줘')
+        self.assertEqual(self.read()['status'], 'WAITING_EXCEL')
+        self.assertEqual(job.status, 'APPLIED')
+
+    def test_failed_preview_receipt_retires_server_job_and_step(self):
+        self.start(); state = self.write_step(); jid = self.create_job(state)
+        job = self.app.state.operation_jobs[jid]
+        job.status = 'PREVIEW_READY'
+        result = self.advance(receipt=self.receipt(state, status='FAILED', message='검증 실패'))
+        self.assertEqual(result['status'], 'FAILED')
+        self.assertIsNone(result['step'])
+        self.assertEqual(job.status, 'FAILED')
+        self.chat('resume_agent', {}, '다시 확인해줘')
+        self.assertEqual(self.read()['status'], 'WAITING_EXCEL')
+
     def test_forged_write_completion_without_job_fails(self):
         self.start();state=self.write_step()
         stopped=self.advance(receipt=self.receipt(state))
@@ -270,7 +301,7 @@ class AgentTests(unittest.TestCase):
         async def slow(messages): await asyncio.sleep(1)
         self.app.state.runtime.model.ainvoke=slow
         self.app.state.runtime.settings.llm.timeout_seconds=0.01
-        self.assertIn('시간 한도',self.advance()['answer'])
+        self.assertIn('시간이 초과',self.advance()['answer'])
         self.assertEqual(self.agent_run.status,'FAILED')
 
     def test_local_completion_failure_keeps_job_link_for_explicit_reconciliation(self):
@@ -399,7 +430,7 @@ class AgentTests(unittest.TestCase):
         self.start()
         self.queue.append(('read_workspace', dict(column_ids=[1])))
         state = self.advance('read_workspace', dict(column_ids=[1]))
-        self.assertEqual(state['status'], 'WAITING_USER')
+        self.assertEqual(state['status'], 'FAILED')
         self.assertIsNone(state['step'])
         self.assertIsNone(state['observation'])
         self.assertIn('열 식별자', state['answer'])

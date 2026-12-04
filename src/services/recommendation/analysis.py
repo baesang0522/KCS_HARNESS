@@ -1,5 +1,5 @@
 """선정된 조합을 입력 예산에 맞게 검토하고 제안을 종합·근거 확인한다."""
-from services.errors import MODEL_RESPONSE_ERROR
+from services.errors import ModelProcessingError, EVIDENCE_ERROR
 from services.workspace import summarize_row_scopes
 from models.structured import ask, available_bytes, batches, byte_size
 from services.recommendation.selection import top_combinations
@@ -9,7 +9,7 @@ from services.recommendation.schemas import AdviceRequest, Review
 def check_evidence(review: Review, allowed: set[int]):
     for finding in review.findings:
         if not set(finding.excel_rows) <= allowed:
-            raise ValueError(MODEL_RESPONSE_ERROR)
+            raise ModelProcessingError(EVIDENCE_ERROR)
 
 
 def review_parts(prompt, base, columns, rows, proposals=None):
@@ -24,7 +24,7 @@ def review_parts(prompt, base, columns, rows, proposals=None):
             not set(finding["excel_rows"]) <= supplied for finding in proposals)
     try:
         limit = available_bytes(prompt, context, Review)
-    except ValueError:
+    except ModelProcessingError:
         limit = 0
     needed = byte_size(rows) if proposals is not None else max(byte_size([row]) + 1 for row in rows)
     if needed <= limit:
@@ -46,13 +46,13 @@ def review_parts(prompt, base, columns, rows, proposals=None):
         for part in (rows[:middle], rows[middle:]):
             yield from review_parts(prompt, base, columns, part, proposals)
     else:
-        raise ValueError("한 열의 값·설명과 요청이 분석 입력 예산을 초과했습니다. 데이터를 생략하지 않았습니다.")
+        raise ModelProcessingError("한 열의 값·설명과 요청이 분석 입력 예산을 초과했습니다. 데이터를 생략하지 않았습니다.")
 
 
 async def generate_advice(runtime, question: str, workspace: dict, data: AdviceRequest, progress=None):
     model = runtime.advice_model
     if model is None:
-        raise ValueError("조언용 모델이 설정되지 않았습니다.")
+        raise ModelProcessingError("조언용 모델이 설정되지 않았습니다.")
     prompt = runtime.recommendation_prompt
     by_id = {str(column["column_id"]): column for column in workspace["columns"]}
     columns = [by_id[column_id] for column_id in data.column_ids]
@@ -70,7 +70,7 @@ async def generate_advice(runtime, question: str, workspace: dict, data: AdviceR
                 progress("검토 결과를 통합하고 있습니다…")
             parts = list(batches(reports, available_bytes(prompt, merge_base, Review)))
             if len(parts) == len(reports):
-                raise ValueError("검토 결과를 통합할 입력 공간이 부족합니다.")
+                raise ModelProcessingError("검토 결과를 통합할 입력 공간이 부족합니다.")
             merged = []
             for part in parts:
                 allowed = {number for report in part for finding in report["findings"]

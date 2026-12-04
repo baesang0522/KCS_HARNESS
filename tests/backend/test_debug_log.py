@@ -7,7 +7,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from agents.request_graph import run_request_graph
 from services.debug_log import log_event
-from services.errors import MODEL_RESPONSE_ERROR
+from services.errors import ModelProcessingError, TOOL_SETTINGS_ERROR
 
 
 class DebugLogTests(unittest.IsolatedAsyncioTestCase):
@@ -99,11 +99,10 @@ class DebugLogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['intent'], 'clarify')
 
     async def test_unknown_tool_stops_retry_after_second_failure(self):
-        with patch('builtins.print') as output:
-            result = await run_request_graph(self.runtime(self.reply('unknown'), self.reply('unknown', call_id='call-2')), [], {})
+        with patch('builtins.print') as output, self.assertRaisesRegex(ModelProcessingError, TOOL_SETTINGS_ERROR):
+            await run_request_graph(self.runtime(self.reply('unknown'), self.reply('unknown', call_id='call-2')), [], {})
         failures = [item for item in self.events(output) if item['event'] == 'tool.failed']
         self.assertEqual([item['will_retry'] for item in failures], [True, False])
-        self.assertEqual(result['answer'], MODEL_RESPONSE_ERROR)
 
     async def test_unexpected_tool_error_is_logged_and_propagated(self):
         tool = SimpleNamespace(name='broken', ainvoke=AsyncMock(side_effect=RuntimeError('boom')))

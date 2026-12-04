@@ -84,3 +84,14 @@ async def failed_preview(formula_job_id: UUID, preview_id: UUID, payload: Formul
             result = service.fail_formula_preview(formula_job_id, preview_id, payload.error_message, request.app.state.formula_jobs)
             event["status"] = job.status
             return result
+
+
+@router.post("/{formula_job_id}/previews/{preview_id}/not-applied")
+async def not_applied_preview(formula_job_id: UUID, preview_id: UUID, payload: FormulaPreviewFailure, request: Request):
+    job = service.find_formula_job(request.app.state.formula_jobs, formula_job_id)
+    with job_event("formula.status", job.source, "formula", preview_id=str(preview_id), previous_status=job.status,
+                   reported_status="NOT_APPLIED", client_error=payload.error_message) as event:
+        async with request.app.state.conversations.edit(str(job.source.conversation_id)):
+            result = service.formula_not_applied(formula_job_id, preview_id, payload.error_message, request.app.state.formula_jobs)
+            event["status"] = job.status
+            return result

@@ -8,7 +8,7 @@ from langchain_core.messages import AIMessage
 from repositories.conversation_repository import MemoryConversation
 from services.documents.schemas import ReferenceDocument
 from services.documents.chunks import flatten_sources
-from services.errors import ConflictError, ModelProcessingError
+from services.errors import ConflictError, ModelProcessingError, InternalProcessingError
 from services.investigation.schemas import ExtractConditions
 from services.investigation.extraction import evidence_sources, extract_conditions
 from models.structured import INPUT_BYTES
@@ -90,7 +90,7 @@ class PDFChunkTests(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError('model offline')
             return await self.reply(messages)
         self.runtime.advice_model.ainvoke = fail
-        with self.assertRaises(ModelProcessingError):
+        with self.assertRaisesRegex(InternalProcessingError, "내부 오류"):
             await self.extract()
         self.assertEqual(self.conversation.investigation.model_dump(), original)
         self.assertIn(self.did, self.conversation.documents)

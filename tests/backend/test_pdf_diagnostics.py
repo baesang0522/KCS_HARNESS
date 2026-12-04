@@ -77,13 +77,13 @@ class PDFDiagnosticsTests(unittest.TestCase):
 
     def test_model_connection_failure_keeps_original_cause_in_log(self):
         self.ordinary_document()
-        self.model.ainvoke.side_effect = RuntimeError('upstream 502 Bad Gateway')
+        self.model.ainvoke.side_effect = ConnectionError('upstream connection refused')
         with patch('builtins.print') as output:
             response = self.extract()
         self.assertEqual(response.status_code, 502)
         failed = self.events(output)[-1]
-        self.assertEqual(failed['cause_type'], 'RuntimeError')
-        self.assertEqual(failed['cause_message'], 'upstream 502 Bad Gateway')
+        self.assertEqual(failed['cause_type'], 'ConnectionError')
+        self.assertEqual(failed['cause_message'], 'upstream connection refused')
 
     def test_slow_reply_uses_model_timeout_instead_of_130_second_outer_deadline(self):
         self.ordinary_document()

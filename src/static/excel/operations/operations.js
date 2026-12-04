@@ -334,12 +334,11 @@
                 );
             } catch (error) {
                 if (!applyRequested) {
-                    if (automatic) {
-                        invalidate(true);
-                        try { await options.jobs.status(data.job, cancelled ? "CANCELLED" : "FAILED", null, error.message); }
-                        catch (recordError) { error.message += " · 실행 상태 기록 실패: " + recordError.message; }
-                        complete(error.message, {kind: "operation", job_id: data.job.source.operation_job_id, status: "FAILED"});
-                    } else options.status(error.message);
+                    invalidate(true);
+                    try { await options.jobs.status(data.job, cancelled ? "CANCELLED" : "FAILED", null, error.message); }
+                    catch (recordError) { error.message += " · 실행 상태 기록 실패: " + recordError.message; }
+                    complete(error.message + " 이번 단계에서는 셀을 변경하지 않았어. 새 미리보기를 준비해 줘.",
+                        {kind: "operation", job_id: data.job.source.operation_job_id, status: "FAILED"});
                     return;
                 }
 

@@ -1,9 +1,9 @@
 import asyncio
 import hashlib
-import logging
 
-from services.errors import ConflictError, ModelProcessingError, NotFoundError
+from services.errors import ConflictError, NotFoundError, processing_error
 from services.recommendation.analysis import generate_advice
+from services.debug_log import error_details, log_event
 from models.structured import dumps
 from services.recommendation.schemas import AdviceRequest
 from services.workspace import resolve_columns
@@ -42,6 +42,8 @@ async def process_recommendation(
         )
         if turn is None:
             raise NotFoundError("원래 조언 요청을 찾을 수 없습니다.")
+        if turn.failure_type:
+            raise turn.failure_type(turn.answer)
 
         previous = conversation.recommendation_hashes.get(rid)
         if previous is not None:
@@ -83,15 +85,17 @@ async def process_recommendation(
             except asyncio.CancelledError:
                 turn.recommendation_progress = "요청을 중지했습니다."
                 raise
-            except ValueError as error:
-                turn.recommendation_progress = "정제 의견 생성에 실패했습니다."
-                raise ModelProcessingError(str(error)) from error
             except Exception as error:
+                failure = processing_error(error)
                 turn.recommendation_progress = "정제 의견 생성에 실패했습니다."
-                logging.getLogger(__name__).exception("AI 조언 생성 실패: request_id=%s", rid)
-                raise ModelProcessingError(
-                    "전체 데이터 조언 생성에 실패했습니다."
-                ) from error
+                turn.answer = str(failure) + " 이번 분석에서는 셀을 변경하지 않았어."
+                turn.failure_type = type(failure)
+                turn.ui_action = None
+                log_event("recommendation.processing_failed", level="ERROR", conversation_id=cid,
+                          request_id=rid, stage="analysis", error_type=type(error).__name__,
+                          cause_type=type(error.__cause__).__name__ if error.__cause__ else None,
+                          error_message=str(failure), **error_details(error))
+                raise type(failure)(turn.answer) from error
 
             turn.answer = answer
             turn.reasoning = []

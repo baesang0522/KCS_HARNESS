@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from api.router import router
-from api.errors import service_error_response, request_validation_response
+from api.errors import service_error_response, request_validation_response, internal_error_response
 from fastapi.exceptions import RequestValidationError
 from repositories.conversation_repository import ConversationNotFound, MemoryConversationRepository
 from services.errors import ServiceError
@@ -41,3 +41,4 @@ app.add_exception_handler(ServiceError, service_error_response)
 app.add_exception_handler(ConversationNotFound, service_error_response)
 
 app.add_exception_handler(RequestValidationError, request_validation_response)
+app.add_exception_handler(Exception, internal_error_response)
