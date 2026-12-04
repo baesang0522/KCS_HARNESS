@@ -1,5 +1,6 @@
 import asyncio
 import copy
+import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -103,3 +104,37 @@ class FailureLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(response.json()['answer'], '어느 열을 비교할까?')
                 self.assertIsNone(response.json()['ui_action'])
+
+    async def test_model_failure_logs_keep_safe_codes_and_location_per_request(self):
+        import httpx
+        from openai import RateLimitError
+
+        for code in ('insufficient_quota', 'rate_limit_exceeded', 'private-secret-code', None):
+            with self.subTest(code=code):
+                repo = MemoryConversationRepository()
+                cid = await repo.create()
+                rid = str(uuid4())
+                failure = (RateLimitError('private-error-body', response=httpx.Response(
+                    429, request=httpx.Request('POST', 'http://private-host.test')), body={'code': code})
+                    if code else RuntimeError('private-internal-value'))
+                model = SimpleNamespace(ainvoke=AsyncMock(side_effect=failure))
+                runtime = SimpleNamespace(model=SimpleNamespace(bind_tools=lambda *a, **k: model), tools_prompt='test')
+                with patch('builtins.print') as output:
+                    with self.assertRaises(ServiceError) as caught:
+                        async with repo.request(cid, rid):
+                            await process_chat(runtime=runtime, repository=repo, formula_jobs={}, operation_jobs={},
+                                               conversation_id=cid, request_id=rid, message='작업')
+                events = [json.loads(call.args[0]) for call in output.call_args_list]
+                failures = [item for item in events if item['event'] in ('model.failed', 'chat.processing_failed')]
+                self.assertEqual(len(failures), 2)
+                for event in failures:
+                    self.assertEqual(event['request_id'], rid)
+                    self.assertEqual(event['conversation_id'], cid)
+                    self.assertIn('request_graph.py', event['error_location']['file'])
+                    self.assertGreater(event['error_location']['line'], 0)
+                    if code:
+                        self.assertEqual(event['upstream_status'], 429)
+                        self.assertEqual(event['upstream_code'], code if code in (
+                            'insufficient_quota', 'rate_limit_exceeded') else 'unknown')
+                self.assertNotIn('private-', json.dumps(events) + str(caught.exception))
+                self.assertEqual(repo._conversations[cid].active_requests, {})

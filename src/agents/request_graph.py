@@ -21,7 +21,7 @@ from agents.request_tools import build_request_tools
 from agents.review_target import check_review_tool, ReviewTargetError
 from services.errors import ModelProcessingError, TOOL_SETTINGS_ERROR, processing_error
 from services.errors import RepeatedReadError
-from services.debug_log import log_event
+from services.debug_log import error_details, log_event
 from services.investigation.model_context import model_task_context
 from agents.tools.pdf_lookup import build_pdf_lookup_tools
 
@@ -125,7 +125,7 @@ async def run_request_graph(runtime, messages, task_context: dict, *, log_contex
                 raise ModelProcessingError(TOOL_SETTINGS_ERROR)
         except Exception as error:
             log_event("model.failed", level="ERROR", **ids,
-                      error_type=type(error).__name__, error_message=str(processing_error(error)),
+                      error_type=type(error).__name__, error_message=str(processing_error(error)), **error_details(error),
                       elapsed_ms=round((perf_counter() - started) * 1000))
             raise
         log_event("model.completed", **ids, tool_calls=reply.tool_calls,
@@ -224,7 +224,7 @@ async def run_request_graph(runtime, messages, task_context: dict, *, log_contex
 
         except Exception as error:
             log_event("tool.failed", level="ERROR", **tool_ids,
-                      error_type=type(error).__name__, error_message=str(processing_error(error)), will_retry=False,
+                      error_type=type(error).__name__, error_message=str(processing_error(error)), **error_details(error), will_retry=False,
                       elapsed_ms=round((perf_counter() - started) * 1000))
             raise
 

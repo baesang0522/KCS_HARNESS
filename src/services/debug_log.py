@@ -1,6 +1,7 @@
 """Console diagnostics shared by chat and tool execution."""
 import json
 import time
+from pathlib import Path
 from asyncio import CancelledError
 from contextlib import contextmanager
 
@@ -28,6 +29,32 @@ def redact(value):
     if isinstance(value, (list, tuple)):
         return [redact(item) for item in value]
     return value
+
+
+def error_details(error):
+    """화면 안내와 별도로 원문·로컬 변수 없이 진단 가능한 정보만 남긴다."""
+    from openai import APIStatusError
+
+    details = {}
+    if isinstance(error, APIStatusError):
+        if type(error.status_code) is int and 100 <= error.status_code <= 599:
+            details["upstream_status"] = error.status_code
+        known_codes = {"insufficient_quota", "rate_limit_exceeded", "invalid_api_key",
+                       "model_not_found", "context_length_exceeded", "account_deactivated",
+                       "billing_hard_limit_reached", "permission_denied", "server_error",
+                       "invalid_request_error"}
+        details["upstream_code"] = error.code if isinstance(error.code, str) and error.code in known_codes else "unknown"
+    source_root = Path(__file__).resolve().parents[1]
+    frame = error.__traceback__
+    while frame is not None:
+        try:
+            source = Path(frame.tb_frame.f_code.co_filename).resolve().relative_to(source_root)
+        except ValueError:
+            pass
+        else:
+            details["error_location"] = {"file": source.as_posix(), "line": frame.tb_lineno}
+        frame = frame.tb_next
+    return details
 
 
 def log_event(event: str, *, level="INFO", **fields) -> None:

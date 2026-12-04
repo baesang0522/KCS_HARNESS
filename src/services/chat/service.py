@@ -7,7 +7,7 @@ from services.recommendation.service import resolve_advice_columns
 from repositories.conversation_repository import StoredTurn
 from services.errors import ConflictError, ServiceError, processing_error
 from services.investigation.service import investigation_context
-from services.debug_log import log_event
+from services.debug_log import error_details, log_event
 from services.formula.service import formula_job_context
 from services.execution_history import execution_history_context, same_formula_workspace
 from services.investigation.model_context import history_summary
@@ -167,7 +167,7 @@ async def process_chat(*, runtime, repository, formula_jobs: dict, operation_job
             log_event("chat.processing_failed", level="ERROR", conversation_id=conversation_id,
                       request_id=request_id, stage="decision", error_type=type(error).__name__,
                       cause_type=type(error.__cause__).__name__ if error.__cause__ else None,
-                      error_message=str(failure))
+                      error_message=str(failure), **error_details(error))
             if isinstance(error, ServiceError):
                 raise
             raise type(failure)(str(failure) + " 이번 요청에서는 셀을 변경하지 않았어.") from error
