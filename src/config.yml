@@ -36,6 +36,6 @@ environments:
       api_key: "not-needed"
       temperature: 0.1
       timeout_seconds: 120
-      max_tokens: 2048
-      advice_max_tokens: 8192
+      max_tokens: 128000
+      advice_max_tokens: 128000
       max_retries: 2
