@@ -49,6 +49,27 @@ test('thickness-only output, current scope and custom location reuse existing co
  assert.deepEqual(f.sheet.cells[0],['id','모델규격명','메모','두께(mm)','규격 파싱 상태']);assert.equal(f.sheet.cells[1][3],134);
  assert.deepEqual(f.sheet.cells[2].slice(3),['','']);assert.deepEqual(f.sheet.cells[3].slice(3),['','']);
 });
+test('connected dimension evidence never becomes an Excel output column',async()=>{
+ const original='STEEL PLATE MODEL ZX100 SIZE:T10XW1500XL6000 GRADE:A36';
+ for(const mode of ['all','thickness','existing']){
+  const f=await setup([original,'MODEL AB12XCD34']),all=mode==='all',existing=mode==='existing';
+  const headers=(all?['두께(mm)','폭(mm)','길이(mm)']:['두께(mm)']).concat('규격 파싱 상태');
+  f.h.previewResponse=body=>({headers,summary:'단위 없는 값: mm 가정',extracted_texts:['T10XW1500XL6000'],changed_count:1,
+   rows:body.rows.map(r=>({...r,values:(all?['10','1500','6000']:['10']).concat('추출 · mm 가정')}))});
+  const before=structuredClone(f.sheet.cells);
+  await f.preview({product:'철판',...(all?{}:{fields:['thickness']})},
+   existing?{mode:'existing',column_id:f.work.columns[1].column_id}:undefined,
+   {condition:{column_id:f.work.columns[0].column_id,operator:'contains',value:'SIZE:'}});
+  assert.deepEqual(f.sheet.cells,before);
+  assert(f.h.chatText().includes('T10XW1500XL6000'));
+  await f.h.messages.command('적용');
+  assert.deepEqual(f.sheet.cells[0],existing?before[0]:['id','모델규격명',...headers,'메모']);
+  assert.deepEqual(f.sheet.cells.slice(1).map(r=>r[1]),[original,'MODEL AB12XCD34']);
+  assert.deepEqual(f.sheet.cells[1].slice(2,all?5:3),all?[10,1500,6000]:[10]);
+  if(existing) assert.equal(f.sheet.cells[2][2],'메모1');
+  else assert.deepEqual(f.sheet.cells[2].slice(2,-1),headers.map(()=>''));
+ }
+});
 test('pending rules survive in context for chat correction and re-preview retires old result',async()=>{
  const f=await setup();await f.preview({product:'철판',order:['width','length','thickness'],unit:'cm',after:'SIZE:'});
  const context=await f.controller.context();assert.equal(context.pending_operation.dimensions.unit,'cm');assert.equal(context.pending_operation.dimensions.after,'SIZE:');

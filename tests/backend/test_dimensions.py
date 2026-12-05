@@ -35,6 +35,88 @@ class DimensionTests(unittest.TestCase):
         self.assertEqual(self.parse('THK:134',fields=['thickness'],unit='mm')[0],['134','추출'])
         self.assertEqual(self.parse('THK:134MM',fields=['thickness'],unit='cm')[0],['134','추출'])
 
+    def test_connected_labels_select_only_the_dimension_candidate(self):
+        for candidate in ['T10XW1500XL6000', 'T10xW1500xL6000MM',
+                          'T 10 × W 1,500 × L 6,000 mm', 'T10*W1500*L6000',
+                          'L6000XW1500XT10', 'THK:10XWIDTH:1500XLENGTH:6000']:
+            original = f'STEEL PLATE MODEL ZX100 SIZE:{candidate} GRADE:A36'
+            with self.subTest(candidate=candidate):
+                values, evidence = self.parse(original)
+                self.assertEqual(values[:3], ['10', '1500', '6000'])
+                self.assertTrue(values[-1].startswith('추출'))
+                self.assertNotIn('기본 순서', values[-1])
+                self.assertEqual(evidence, candidate)
+                self.assertEqual(self.parse(original, fields=['thickness'])[0][0], '10')
+        self.assertIn('mm 가정', self.parse('T10XW1500XL6000')[0][-1])
+        self.assertEqual(self.parse('T.5inXW20inXL40in')[0], ['12.7', '508', '1016', '추출'])
+        self.assertEqual(self.parse('L6000XW1500XT10', order=['width','length','thickness'])[0][:3],
+                         ['1500', '6000', '10'])
+
+    def test_candidate_discovery_is_independent_of_numeric_order(self):
+        rules = DimensionRules(product='기타', labels={'thickness':'T', 'width':'W', 'length':'L'})
+        parser = DimensionParser(rules)
+        self.assertEqual(parser.parse('T10XW1500XL6000')[0][:3], ['10', '1500', '6000'])
+        for original in ['10X1500X6000', '10mmX1500mmX6000mm']:
+            values, evidence = parser.parse(original)
+            self.assertEqual(evidence, original)
+            self.assertEqual(values[:3], ['', '', ''])
+            self.assertIn('확인 필요', values[-1])
+        rules = DimensionRules(product='상자', order=['width', 'height'], fields=['width','height'])
+        self.assertEqual(DimensionParser(rules).parse('H200XW100')[0], ['100', '200', '추출 · mm 가정'])
+
+    def test_connected_candidates_keep_user_rules_and_units(self):
+        self.assertEqual(self.parse('T1XW20XL30 SIZE:T10XW1500XL6000', after='SIZE:')[0][:3],
+                         ['10', '1500', '6000'])
+        self.assertEqual(self.parse('SIZE:GAUGE1.0|W150|L600', after='SIZE:', delimiter='|',
+                                   labels={'thickness':'GAUGE'}, unit='cm')[0],
+                         ['10', '1500', '6000', '추출'])
+        self.assertEqual(self.parse('T1cmXW1.5mXL6m')[0], ['10', '1500', '6000', '추출'])
+        self.assertEqual(self.parse('T1XW150XL600cm')[0], ['10', '1500', '6000', '추출'])
+        self.assertEqual(self.parse('AXIS10XW1500XL6000', labels={'thickness':'AXIS'})[0][:3],
+                         ['10', '1500', '6000'])
+
+    def test_connected_model_codes_and_ambiguous_candidates_are_not_confirmed(self):
+        for original in ['MODEL AB12XCD34', 'MODEL AB12X1500X6000', 'MODEL AT10XW1500XL6000',
+                         'T10XW1500XL6000MODEL', '외형 100X200 / 포장 300X400',
+                         'T10XW1500XL6000 / T20XW2000XL7000', 'T10XT20XL6000',
+                         'T10XW1500XL6000 ±2', 'T10XW1500XL6000 ft',
+                         'T1inXW1500XL6000mm', 'T0XW1500XL6000',
+                         'T0.1234567890123456XW1500XL6000']:
+            with self.subTest(original=original):
+                values, _ = self.parse(original)
+                self.assertEqual(values[:3], ['', '', ''])
+                self.assertFalse(values[-1].startswith('추출'))
+
+    def test_connected_labels_preserve_thickness_only_validation_scope(self):
+        for other in ['W 5 X W 6', 'W 5 kg', 'W 0', 'W -5', 'W 5~10', 'W 5 mm ±2', 'W 5 mm 이상',
+                      'W 0.1234567890123456']:
+            original = f'T 10 X {other} X L 30'
+            with self.subTest(original=original):
+                values, _ = self.parse(original, fields=['thickness'])
+                self.assertEqual(values[0], '10')
+                self.assertTrue(values[-1].startswith('추출'))
+                self.assertEqual(self.parse(original)[0][:3], ['', '', ''])
+        for thickness in ['T 10 X T 11', 'T 10 kg', 'T 0', 'T -10', 'T 10~12', 'T 10 mm ±2']:
+            with self.subTest(thickness=thickness):
+                values, _ = self.parse(f'{thickness} X W 1500 X L 6000', fields=['thickness'])
+                self.assertEqual(values[0], '')
+                self.assertTrue(values[-1].startswith('확인 필요'))
+        values, _ = self.parse('T10XW1500X6000', fields=['thickness'], order=['thickness','length','width'])
+        self.assertEqual(values[0], '')
+        self.assertTrue(values[-1].startswith('확인 필요'))
+
+    def test_service_connected_candidate_outputs_only_final_requested_fields(self):
+        original = 'STEEL PLATE MODEL ZX100 SIZE:T10XW1500XL6000 GRADE:A36'
+        for fields, headers, expected in [(None, ['두께(mm)','폭(mm)','길이(mm)'], ['10','1500','6000']),
+                                          (['thickness'], ['두께(mm)'], ['10'])]:
+            request = OperationRequest(operation=dict(kind='dimensions', column_ids=['model'],
+                dimensions=dict(product='철판', fields=fields)), rows=[dict(excel_row=2, values=[original])])
+            result = execute(request)
+            self.assertEqual(result.headers, headers + ['규격 파싱 상태'])
+            self.assertEqual(result.rows[0].values[:-1], expected)
+            self.assertEqual(result.extracted_texts, ['T10XW1500XL6000'])
+            self.assertEqual(request.rows[0].values, [original])
+
     def test_explicit_order_delimiter_prefix_and_label(self):
         self.assertEqual(self.parse('2000/6000/134',order=['width','length','thickness'],fields=['thickness'],delimiter='/')[0][0],'134')
         self.assertEqual(self.parse('OTHER 1X2X3 SIZE:134X2500X12000',after='SIZE:')[0][:3],['134','2500','12000'])
