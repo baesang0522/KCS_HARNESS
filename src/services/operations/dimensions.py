@@ -161,7 +161,8 @@ class DimensionParser:
                 reason = '연결된 치수 표기 확인'
             if re.search(r'(?:[~≤≥<>±]|[<>]=|\bto)\s*$', before, re.I) or re.match(r'\s*\(?\s*(?:[~≤≥<>±]|이상|이하|초과|미만|to\b)', after, re.I):
                 reason = '범위·공차 표기 확인'
-            if re.match(r'\s*(?:ft|feet|foot|um|µm|μm|nm|yd|yard|kg|g|lbs?|oz|mm[²³23]|cm[²³23]|m[²³23]|㎛|㎚|㎟)(?!\w)', after, re.I) or re.match(r'\s*\(\s*(?:' + UNIT_PATTERN + r')(?!\w)', after, re.I):
+            # 끝 경계 때문에 단위가 후보 밖에 남으면 단위 없는 숫자로 확정하지 않는다.
+            if re.match(r'\s*(?:' + UNIT_PATTERN + r'|ft|feet|foot|um|µm|μm|nm|yd|yard|kg|g|lbs?|oz|mm[²³23]|cm[²³23]|m[²³23]|㎛|㎚|㎟)(?!\w)', after, re.I) or re.match(r'\s*\(\s*(?:' + UNIT_PATTERN + r')(?!\w)', after, re.I):
                 reason = '단위 표기 확인'
             # 선택한 구간 안에서만 조각을 읽어 항목명 속 X와 원문 모델명을 보존한다.
             parts = list(re.finditer(self.piece.pattern + r'(?=\s*' + self.separator + r'|$)', candidate, re.I))

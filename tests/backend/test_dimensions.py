@@ -41,6 +41,21 @@ class DimensionTests(unittest.TestCase):
                         if expected is None:
                             self.assertFalse(result.rows[0].values[-1].startswith('추출'))
 
+    def test_connected_candidate_cannot_drop_unit_before_invalid_boundary(self):
+        for sep in ['X', 'x', '×', '*', '|']:
+            for space in ['', ' ']:
+                for unit in ['mm', 'cm', 'm', 'in', 'inch', '미터', '㎜']:
+                    for tail in ['.', '+', ',123', '/2']:
+                        text = f'T1mm{sep}W1500mm{sep}L6{space}{unit}{tail}'
+                        with self.subTest(text=text):
+                            result = execute(OperationRequest(
+                                operation=dict(kind='dimensions', column_ids=['model'],
+                                               dimensions=dict(product='철판', delimiter='|' if sep == '|' else None)),
+                                rows=[dict(excel_row=2, values=[text])]))
+                            self.assertEqual(result.rows[0].values[:-1], ['', '', ''])
+                            self.assertFalse(result.rows[0].values[-1].startswith('추출'))
+                            self.assertEqual(result.changed_count, 0)
+
     def test_default_tuples_and_explicit_labels(self):
         for text in ['SA516-70 134X2500X12000', '134 × 2,500 × 12,000 MM', '134*2500*12000',
                      '134MM X 2500MM X 12000MM', 'SIZE=134X2500X12000', '１３４Ｘ２５００Ｘ１２０００',
