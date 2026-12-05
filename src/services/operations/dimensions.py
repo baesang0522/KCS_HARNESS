@@ -26,7 +26,6 @@ UNITS = {'mm': 'mm', '㎜': 'mm', '밀리미터': 'mm', 'cm': 'cm', '㎝': 'cm',
          'm': 'm', '미터': 'm', 'in': 'in', 'inch': 'in', 'inches': 'in', '인치': 'in', '"': 'in'}
 NUMBER = r'(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)'
 UNIT_PATTERN = '|'.join(map(re.escape, sorted(UNITS, key=len, reverse=True)))
-ATOM = NUMBER + r'\s*(?:' + UNIT_PATTERN + r')?'
 # A standalone X after a labelled number separates dimensions; XYZ remains an unknown unit.
 VALUE = re.compile(r'\s*(' + NUMBER + r')\s*((?:(?![xX](?=\s|\d|$))[^\d\s,;:×*])*)', re.I)
 
@@ -87,7 +86,6 @@ class DimensionParser:
     def __init__(self, rules):
         self.rules = rules
         self.separator = re.escape(rules.delimiter) if rules.delimiter else r'[xX×*]'
-        self.tuples = re.compile(r'(?<![\w.,/+\-])' + ATOM + r'(?:\s*' + self.separator + r'\s*' + ATOM + r')+(?![\w.,/+\-])', re.I)
         labels = {field: [rules.labels[field]] if field in rules.labels else names for field, names in LABELS.items()}
         self.labels = {label.upper(): field for field, names in labels.items() for label in names}
         if len(self.labels) != sum(len(names) for names in labels.values()):
@@ -95,6 +93,19 @@ class DimensionParser:
         names = [re.escape(label) + (r'(?!\w)' if re.search(r'\w$', label) else '')
                  for label in sorted(self.labels, key=len, reverse=True)]
         self.label_pattern = re.compile(r'(?<!\w)(' + '|'.join(names) + r')\s*[:=]?\s*', re.I)
+        names = '|'.join(re.escape(label) for label in sorted(self.labels, key=len, reverse=True))
+        # 후보 탐색은 품목별 순서와 분리하고, 알려진 항목명만 숫자 앞에 허용한다.
+        label = r'(' + names + r')\s*[:=]?\s*(?:' + self.separator + r'\s*)?'
+        atom = NUMBER + r'\s*(?:' + UNIT_PATTERN + r')?'
+        next_piece = r'\s*(?:(?:' + names + r')\s*[:=]?\s*(?:' + self.separator + r'\s*)?)?[+\-]?' + NUMBER
+        unknown_unit = r'(?!' + next_piece + r')(?=[a-z])(?:(?!' + self.separator + next_piece + r')[a-z0-9])+'
+        suffix = r'(?:\s*(?:' + UNIT_PATTERN + r')|' + unknown_unit + r'|\s+' + unknown_unit + r'(?=\s*(?:' + self.separator + r'|$)))?'
+        # 잘못된 개별 값도 같은 후보에 남겨 두께 단독 요청의 검증 범위를 유지한다.
+        labelled_value = (r'[+\-]?' + NUMBER + suffix
+                          + r'(?:\s*(?:[~≤≥<>±/\-]|이상|이하|초과|미만|to\b)\s*(?:' + atom + r')?)?')
+        self.piece = re.compile(r'(?:' + label + '(' + labelled_value + r')|(' + atom + r'))', re.I)
+        atom = self.piece.pattern
+        self.tuples = re.compile(r'(?<![\w.,/+\-])' + atom + r'(?:\s*' + self.separator + r'\s*' + atom + r')+(?![\w./+\-]|,\d)', re.I)
 
     def parse(self, original):
         rules = self.rules
@@ -111,6 +122,7 @@ class DimensionParser:
         labels = list(self.label_pattern.finditer(text))
         fragments, labelled, reason = [], {}, None
         assumed_unit = False
+        assumed_order = False
         for i, label in enumerate(labels):
             # 치수 묶음 안의 단위나 모델 코드 일부를 항목명으로 다시 읽지 않는다.
             if any(match.start() <= label.start() < match.end() for match in tuples):
@@ -143,26 +155,49 @@ class DimensionParser:
             candidate = tuples[0][0].strip()
             fragments.append(candidate)
             before, after = text[:tuples[0].start()], text[tuples[0].end():]
+            # 읽지 못한 앞뒤 연결 조각을 버리고 부분 후보만 확정하지 않는다.
+            if (re.search(r'(?<![a-z])' + self.separator + r'\s*$', before, re.I)
+                    or re.match(r'\s*' + self.separator, after, re.I)):
+                reason = '연결된 치수 표기 확인'
             if re.search(r'(?:[~≤≥<>±]|[<>]=|\bto)\s*$', before, re.I) or re.match(r'\s*\(?\s*(?:[~≤≥<>±]|이상|이하|초과|미만|to\b)', after, re.I):
                 reason = '범위·공차 표기 확인'
-            if re.match(r'\s*(?:ft|feet|foot|um|µm|μm|nm|yd|yard|kg|g|lbs?|oz|mm[²³23]|cm[²³23]|m[²³23]|㎛|㎚|㎟)(?!\w)', after, re.I) or re.match(r'\s*\(\s*(?:' + UNIT_PATTERN + r')(?!\w)', after, re.I):
+            # 끝 경계 때문에 단위가 후보 밖에 남으면 단위 없는 숫자로 확정하지 않는다.
+            if re.match(r'\s*(?:' + UNIT_PATTERN + r'|ft|feet|foot|um|µm|μm|nm|yd|yard|kg|g|lbs?|oz|mm[²³23]|cm[²³23]|m[²³23]|㎛|㎚|㎟)(?!\w)', after, re.I) or re.match(r'\s*\(\s*(?:' + UNIT_PATTERN + r')(?!\w)', after, re.I):
                 reason = '단위 표기 확인'
-            pieces = re.split(self.separator, candidate, flags=re.I)
-            if len(pieces) != len(rules.resolved_order):
+            # 선택한 구간 안에서만 조각을 읽어 항목명 속 X와 원문 모델명을 보존한다.
+            parts = list(re.finditer(self.piece.pattern + r'(?=\s*' + self.separator + r'|$)', candidate, re.I))
+            fields = [self.labels[part[1].upper()] if part[1] else None for part in parts]
+            if any(field is None for field in fields) and len(parts) != len(rules.resolved_order):
                 reason = '치수 개수·순서 확인'
             else:
-                parts = [VALUE.fullmatch(piece.strip()) for piece in pieces]
-                if not all(parts):
-                    reason = '치수 표기 확인'
+                assumed_order = any(field is None for field in fields) and rules.order is None
+                fields = [field or rules.resolved_order[i] for i, field in enumerate(fields)]
+                checked_fields = fields
+                if thickness_only and all(part[1] for part in parts):
+                    checked_fields = [field for field in fields if field == 'thickness']
+                if len(checked_fields) != len(set(checked_fields)):
+                    reason = '같은 치수 여러 개'
+                values = [VALUE.fullmatch((part[2] or part[3]).strip()) for part in parts]
+                for field, part, value in zip(fields, parts, values):
+                    # 숫자에 붙은 미지원 접미사는 다른 항목이어도 모델 코드와 구별할 수 없다.
+                    prefix = VALUE.match((part[2] or part[3]).strip())
+                    suffix_unit = re.match(r'[a-z]+', prefix[2], re.I) if prefix else None
+                    if suffix_unit and suffix_unit[0].lower() not in UNITS and not prefix[0][prefix.start(2)-1].isspace():
+                        reason = '모델명·치수 표기 확인'
+                    if (not value or value[2] and value[2].lower() not in UNITS) and not (thickness_only and part[1] and field != 'thickness'):
+                        reason = '단위·범위 표기 확인'
+                explicit = {UNITS[value[2].lower()] for value in values if value and value[2].lower() in UNITS}
+                labelled_unit = rules.unit if all(part[1] for part in parts) else None
+                if not labelled_unit and len(explicit) > 1 and any(
+                    value and not value[2] for field, value in zip(fields, values) if field in checked_fields
+                ):
+                    reason = '단위 확인'
                 else:
-                    explicit = {UNITS.get(part[2].lower()) for part in parts if part[2]}
-                    if None in explicit or len(explicit) > 1 and any(not part[2] for part in parts):
-                        reason = '단위 확인'
-                    else:
-                        inherited = next(iter(explicit)) if len(explicit) == 1 else rules.unit or 'mm'
-                        assumed_unit |= not explicit and rules.unit is None
-                        for field, part in zip(rules.resolved_order, parts):
-                            parsed[field] = Decimal(part[1].replace(',', '')) * FACTORS[UNITS.get(part[2].lower(), inherited)]
+                    inherited = labelled_unit or (next(iter(explicit)) if len(explicit) == 1 else rules.unit or 'mm')
+                    assumed_unit |= not explicit and rules.unit is None
+                    for field, value in zip(fields, values):
+                        if value and (not value[2] or value[2].lower() in UNITS):
+                            parsed[field] = Decimal(value[1].replace(',', '')) * FACTORS[UNITS.get(value[2].lower(), inherited)]
         if not parsed and not labelled and not reason:
             return self.result({}, '미검출', '')
         # 묶음의 순서·공통 단위는 먼저 검증하고, 두께 단독 요청의 개별 검증만 좁힌다.
@@ -185,7 +220,7 @@ class DimensionParser:
         if reason:
             return self.result({}, '확인 필요 · ' + reason, '\n'.join(fragments))
         assumptions = []
-        if tuples and rules.order is None:
+        if assumed_order:
             assumptions.append('기본 순서')
         if assumed_unit:
             assumptions.append('mm 가정')
