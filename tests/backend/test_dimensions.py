@@ -16,6 +16,31 @@ class DimensionTests(unittest.TestCase):
     def parse(self, value, **settings):
         return DimensionParser(DimensionRules(product='철판', **settings)).parse(value)
 
+    def test_connected_candidate_boundaries_preserve_units_and_reject_lost_prefixes(self):
+        cases = [
+            ('T 1 mm X W 1500 mm X L 6 m, GRADE:A36', ['1', '1500', '6000']),
+            ('T 10 X W 1500 X L 6000, GRADE:A36', ['10', '1500', '6000']),
+            ('T1mmXW1,500mmXL6m, GRADE:A36', ['1', '1500', '6000']),
+            ('BOX 1 X 1500 X 6000, GRADE:A36', ['1', '1500', '6000']),
+            ('T20MODEL-123-456 X T10 X W1500 X L6000', None),
+            ('T20-30-40 X T10 X W1500 X L6000', None),
+            ('T20-30-40XT10XW1500XL6000', None),
+        ]
+        for original, expected in cases:
+            for sep in ['X', 'x', '×', '*', '|']:
+                text = ('BOX ' + original[4:].replace('X', sep)) if original.startswith('BOX ') else original.replace('X', sep)
+                for fields in (None, ['thickness']):
+                    with self.subTest(text=text, fields=fields):
+                        rules = DimensionRules(product='철판', fields=fields, delimiter='|' if sep=='|' else None)
+                        request = OperationRequest(operation=Operation(kind='dimensions',column_ids=['model'],dimensions=rules),
+                            rows=[dict(excel_row=2,values=[text])])
+                        result = execute(request)
+                        self.assertEqual(result.rows[0].values[:-1],
+                            (expected[:1] if fields else expected) if expected else ['']*(1 if fields else 3))
+                        self.assertEqual(result.changed_count, int(expected is not None))
+                        if expected is None:
+                            self.assertFalse(result.rows[0].values[-1].startswith('추출'))
+
     def test_default_tuples_and_explicit_labels(self):
         for text in ['SA516-70 134X2500X12000', '134 × 2,500 × 12,000 MM', '134*2500*12000',
                      '134MM X 2500MM X 12000MM', 'SIZE=134X2500X12000', '１３４Ｘ２５００Ｘ１２０００',

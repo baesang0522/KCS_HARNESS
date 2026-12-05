@@ -105,7 +105,7 @@ class DimensionParser:
                           + r'(?:\s*(?:[~≤≥<>±/\-]|이상|이하|초과|미만|to\b)\s*(?:' + atom + r')?)?')
         self.piece = re.compile(r'(?:' + label + '(' + labelled_value + r')|(' + atom + r'))', re.I)
         atom = self.piece.pattern
-        self.tuples = re.compile(r'(?<![\w.,/+\-])' + atom + r'(?:\s*' + self.separator + r'\s*' + atom + r')+(?![\w.,/+\-])', re.I)
+        self.tuples = re.compile(r'(?<![\w.,/+\-])' + atom + r'(?:\s*' + self.separator + r'\s*' + atom + r')+(?![\w./+\-]|,\d)', re.I)
 
     def parse(self, original):
         rules = self.rules
@@ -155,8 +155,9 @@ class DimensionParser:
             candidate = tuples[0][0].strip()
             fragments.append(candidate)
             before, after = text[:tuples[0].start()], text[tuples[0].end():]
-            # 마지막 조각에서 실패해 짧아진 후보를 완전한 치수 묶음으로 확정하지 않는다.
-            if re.match(r'\s*' + self.separator, after, re.I):
+            # 읽지 못한 앞뒤 연결 조각을 버리고 부분 후보만 확정하지 않는다.
+            if (re.search(r'(?<![a-z])' + self.separator + r'\s*$', before, re.I)
+                    or re.match(r'\s*' + self.separator, after, re.I)):
                 reason = '연결된 치수 표기 확인'
             if re.search(r'(?:[~≤≥<>±]|[<>]=|\bto)\s*$', before, re.I) or re.match(r'\s*\(?\s*(?:[~≤≥<>±]|이상|이하|초과|미만|to\b)', after, re.I):
                 reason = '범위·공차 표기 확인'
