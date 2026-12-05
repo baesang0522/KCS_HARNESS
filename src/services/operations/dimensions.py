@@ -98,6 +98,7 @@ class DimensionParser:
 
     def parse(self, original):
         rules = self.rules
+        thickness_only = rules.selected_fields == ['thickness']
         text = original.translate({**{i: i - 0xFEE0 for i in range(0xFF01, 0xFF5F)}, 0x3000: 32})
         if rules.after:
             markers = list(re.finditer(re.escape(rules.after), text, re.I))
@@ -115,12 +116,16 @@ class DimensionParser:
             if any(match.start() <= label.start() < match.end() for match in tuples):
                 continue
             segment = text[label.end():labels[i+1].start() if i+1 < len(labels) else len(text)]
+            field = self.labels[label[1].upper()]
             match = VALUE.match(segment)
             if not match:
+                if thickness_only and field == 'thickness':
+                    reason = '치수 표기 확인'
                 continue
-            field = self.labels[label[1].upper()]
             raw_unit = match[2].lower()
             fragments.append(text[label.start():label.end()+match.end()].strip())
+            if thickness_only and field != 'thickness':
+                continue
             if raw_unit and raw_unit not in UNITS:
                 reason = '단위·범위 표기 확인'
                 continue
@@ -160,6 +165,9 @@ class DimensionParser:
                             parsed[field] = Decimal(part[1].replace(',', '')) * FACTORS[UNITS.get(part[2].lower(), inherited)]
         if not parsed and not labelled and not reason:
             return self.result({}, '미검출', '')
+        # 묶음의 순서·공통 단위는 먼저 검증하고, 두께 단독 요청의 개별 검증만 좁힌다.
+        if thickness_only:
+            parsed = {field: value for field, value in parsed.items() if field == 'thickness'}
         if any(field in parsed and parsed[field] != value for field, value in labelled.items()):
             reason = '항목 표기와 치수 묶음 충돌'
         parsed.update(labelled)

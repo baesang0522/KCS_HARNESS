@@ -42,6 +42,55 @@ class DimensionTests(unittest.TestCase):
         self.assertEqual(self.parse('GAUGE=134mm',fields=['thickness'],labels={'thickness':'GAUGE='})[0],['134','추출'])
         self.assertEqual(self.parse('DIM: 134|2500|12000',delimiter='|',after='DIM:')[0][:3],['134','2500','12000'])
 
+    def test_thickness_only_ignores_errors_owned_by_other_labelled_dimensions(self):
+        for other in ['WIDTH: 5 mm', 'WIDTH: 5 kg', 'WIDTH: 5 mm WIDTH: 6 mm',
+                      'WIDTH: 0 mm', 'WIDTH: -5 mm', 'WIDTH: 5~10 mm',
+                      'LENGTH: 5 mm ±2', 'LENGTH: 5 mm 이상',
+                      'LENGTH: 0.1234567890123456 mm', 'OD: 0 mm', 'WIDTH: 5']:
+            for text in [f'THK: 10 mm {other}', f'{other} THK: 10 mm']:
+                with self.subTest(text=text):
+                    values, evidence = self.parse(text, fields=['thickness'])
+                    self.assertEqual(values, ['10', '추출'])
+                    self.assertIn('THK: 10 mm', evidence)
+
+    def test_thickness_only_keeps_its_own_validation(self):
+        for text in ['THK: 10 mm THK: 10 mm', 'THK: 10 mm THK: 11 mm',
+                     'THK: 10 kg', 'THK: 10~12 mm', 'THK: 10 mm ±2',
+                     'THK: 10 mm 이상', 'THK: 0 mm', 'THK: -10 mm',
+                     'THK: 0.1234567890123456 mm', 'THK: 11 mm;10x20x30mm',
+                     'THK: 10 mm THK: -1 mm']:
+            with self.subTest(text=text):
+                values, _ = self.parse(text, fields=['thickness'])
+                self.assertEqual(values[0], '')
+                self.assertTrue(values[-1].startswith('확인 필요'), values)
+
+    def test_thickness_only_preserves_tuple_order_and_shared_unit_checks(self):
+        for text in ['10x1500', '1in x 20 x 40mm', '10x20x30 ft',
+                     '10x20x30 (in)', '10x20x30 mm2', '10x20x30 ±2',
+                     '10x20x30;11x20x30', 'THK: 10 mm;1in x 20 x 40mm']:
+            with self.subTest(text=text):
+                values, _ = self.parse(text, fields=['thickness'])
+                self.assertEqual(values[0], '')
+                self.assertTrue(values[-1].startswith('확인 필요'), values)
+        for text in ['10x0x30mm', '10x0.1234567890123456x30mm',
+                     '10x20x30mm WIDTH: 21 mm']:
+            self.assertEqual(self.parse(text, fields=['thickness'])[0], ['10', '추출 · 기본 순서'])
+
+    def test_relationship_checks_remain_for_multiple_fields(self):
+        for product, text, expected in [('철판', 'THK: 10 mm WIDTH: 5 mm LENGTH: 30 mm', '10'),
+                                        ('철판', '2000x6000x134mm', '2000'),
+                                        ('강관', '100x60x6000mm', '60')]:
+            with self.subTest(product=product, text=text):
+                values, _ = DimensionParser(DimensionRules(product=product)).parse(text)
+                self.assertEqual(values[:-1], ['', '', ''])
+                self.assertIn('관계 확인', values[-1])
+                values, _ = DimensionParser(DimensionRules(product=product, fields=['thickness'])).parse(text)
+                self.assertEqual(values[0], expected)
+                self.assertTrue(values[-1].startswith('추출'))
+        values, _ = self.parse('THK: 10 mm WIDTH: 5 mm', fields=['thickness', 'width'])
+        self.assertEqual(values[:-1], ['', ''])
+        self.assertIn('관계 확인', values[-1])
+
     def test_ambiguities_blank_every_numeric_field(self):
         for text in ['2000x6000x134','134x2500x12000;50x2000x6000','0x2500x12000',
                      '134x2500x12000x2','THK:134 THK:135 WIDTH:2500 LENGTH:12000',
@@ -82,10 +131,12 @@ class DimensionTests(unittest.TestCase):
 
     def test_service_preserves_rows_evidence_and_blank_vs_review(self):
         data=OperationRequest(operation=dict(kind='dimensions',column_ids=['model'],dimensions=dict(product='철판',fields=['thickness'])),
-                              rows=[dict(excel_row=i+2,values=[v]) for i,v in enumerate(['134x2500x12000','unknown','2000x6000x134','134x2500x12000'])])
+                              rows=[dict(excel_row=i+2,values=[v]) for i,v in enumerate(['THK: 10 mm WIDTH: 5 mm','unknown','10x1500','THK: 10 mm WIDTH: 5 mm'])])
         result=execute(data)
         self.assertEqual(result.headers,['두께(mm)','규격 파싱 상태']);self.assertEqual(result.changed_count,2)
-        self.assertEqual(result.extracted_texts,['134x2500x12000','','2000x6000x134','134x2500x12000'])
+        self.assertEqual(result.extracted_texts,['THK: 10 mm\nWIDTH: 5 mm','','10x1500','THK: 10 mm\nWIDTH: 5 mm'])
+        self.assertEqual(result.rows[0].values, ['10', '추출'])
+        self.assertEqual(result.rows[3].values, ['10', '추출'])
         self.assertEqual(result.rows[1].values,['','미검출']);self.assertIn('확인 필요',result.rows[2].values[-1])
         self.assertEqual([r.excel_row for r in result.rows],[2,3,4,5])
 
