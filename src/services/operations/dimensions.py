@@ -97,8 +97,8 @@ class DimensionParser:
         # 후보 탐색은 품목별 순서와 분리하고, 알려진 항목명만 숫자 앞에 허용한다.
         label = r'(' + names + r')\s*[:=]?\s*(?:' + self.separator + r'\s*)?'
         atom = NUMBER + r'\s*(?:' + UNIT_PATTERN + r')?'
-        next_piece = r'\s*(?:(?:' + names + r')\s*[:=]?\s*(?:' + self.separator + r'\s*)?)?' + NUMBER
-        unknown_unit = r'(?!' + next_piece + r')(?:(?!' + self.separator + next_piece + r')[a-z])+'
+        next_piece = r'\s*(?:(?:' + names + r')\s*[:=]?\s*(?:' + self.separator + r'\s*)?)?[+\-]?' + NUMBER
+        unknown_unit = r'(?!' + next_piece + r')(?=[a-z])(?:(?!' + self.separator + next_piece + r')[a-z0-9])+'
         suffix = r'(?:\s*(?:' + UNIT_PATTERN + r')|' + unknown_unit + r'|\s+' + unknown_unit + r'(?=\s*(?:' + self.separator + r'|$)))?'
         # 잘못된 개별 값도 같은 후보에 남겨 두께 단독 요청의 검증 범위를 유지한다.
         labelled_value = (r'[+\-]?' + NUMBER + suffix
@@ -175,13 +175,17 @@ class DimensionParser:
                 values = [VALUE.fullmatch((part[2] or part[3]).strip()) for part in parts]
                 for field, part, value in zip(fields, parts, values):
                     # 숫자에 붙은 미지원 접미사는 다른 항목이어도 모델 코드와 구별할 수 없다.
-                    if value and value[2] and value[2].lower() not in UNITS and not value[0][value.start(2)-1].isspace():
+                    prefix = VALUE.match((part[2] or part[3]).strip())
+                    suffix_unit = re.match(r'[a-z]+', prefix[2], re.I) if prefix else None
+                    if suffix_unit and suffix_unit[0].lower() not in UNITS and not prefix[0][prefix.start(2)-1].isspace():
                         reason = '모델명·치수 표기 확인'
                     if (not value or value[2] and value[2].lower() not in UNITS) and not (thickness_only and part[1] and field != 'thickness'):
                         reason = '단위·범위 표기 확인'
                 explicit = {UNITS[value[2].lower()] for value in values if value and value[2].lower() in UNITS}
                 labelled_unit = rules.unit if all(part[1] for part in parts) else None
-                if not labelled_unit and len(explicit) > 1 and any(value and not value[2] for value in values):
+                if not labelled_unit and len(explicit) > 1 and any(
+                    value and not value[2] for field, value in zip(fields, values) if field in checked_fields
+                ):
                     reason = '단위 확인'
                 else:
                     inherited = labelled_unit or (next(iter(explicit)) if len(explicit) == 1 else rules.unit or 'mm')

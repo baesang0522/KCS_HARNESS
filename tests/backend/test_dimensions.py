@@ -90,7 +90,9 @@ class DimensionTests(unittest.TestCase):
 
     def test_connected_model_suffix_is_ambiguous_even_for_thickness_only(self):
         for original in ['T10XW1500XL6000MODEL', 'T10XW1500MODELXL6000',
-                         'T10XW1500XL6000XYZ']:
+                         'T10XW1500XL6000XYZ', 'T10XW1500XL6000MODEL-123',
+                         'T10 X W1500 X L6000MODEL123', 'T10XW1500XL6000MODEL123',
+                         'T10XW1500MODEL123XL6000', 'T10XW1500XL6000MODEL123ABC']:
             with self.subTest(original=original):
                 result = execute(OperationRequest(
                     operation=dict(kind='dimensions', column_ids=['model'],
@@ -99,6 +101,22 @@ class DimensionTests(unittest.TestCase):
                 self.assertEqual(result.rows[0].values[0], '')
                 self.assertTrue(result.rows[0].values[-1].startswith('확인 필요'))
                 self.assertEqual(result.changed_count, 0)
+
+    def test_connected_thickness_ignores_other_fields_unit_conflict_and_sign(self):
+        for original, expected in [
+            ('T 10 mm X W 150 cm X L 6000', ['10', '추출']),
+            ('T10mmXW150cmXL6000', ['10', '추출']),
+            ('T10XW-5XL30', ['10', '추출 · mm 가정']),
+            ('T10XW+5XL30', ['10', '추출 · mm 가정']),
+        ]:
+            with self.subTest(original=original):
+                result = execute(OperationRequest(
+                    operation=dict(kind='dimensions', column_ids=['model'],
+                                   dimensions=dict(product='철판', fields=['thickness'])),
+                    rows=[dict(excel_row=2, values=[original])]))
+                self.assertEqual(result.rows[0].values, expected)
+                self.assertEqual(result.changed_count, 1)
+                self.assertEqual(self.parse(original)[0][:3], ['', '', ''])
 
     def test_connected_model_codes_and_ambiguous_candidates_are_not_confirmed(self):
         for original in ['MODEL AB12XCD34', 'MODEL AB12X1500X6000', 'MODEL AT10XW1500XL6000',
@@ -114,7 +132,7 @@ class DimensionTests(unittest.TestCase):
 
     def test_connected_labels_preserve_thickness_only_validation_scope(self):
         for other in ['W 5 X W 6', 'W 5 kg', 'W 0', 'W -5', 'W 5~10', 'W 5 mm ±2', 'W 5 mm 이상',
-                      'W 0.1234567890123456']:
+                      'W 0.1234567890123456', 'W5~10', 'W5mm-10', 'W5mm±2', 'W5mm/10']:
             original = f'T 10 X {other} X L 30'
             with self.subTest(original=original):
                 values, _ = self.parse(original, fields=['thickness'])
