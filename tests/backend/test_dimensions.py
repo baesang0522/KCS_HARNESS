@@ -102,6 +102,24 @@ class DimensionTests(unittest.TestCase):
                 self.assertTrue(result.rows[0].values[-1].startswith('확인 필요'))
                 self.assertEqual(result.changed_count, 0)
 
+    def test_service_does_not_confirm_candidates_with_unread_connected_pieces(self):
+        for original in ['T10 X W1500 X L6000 X T20, GRADE:A36',
+                         'T10 X W1500 X L6000MODEL123, GRADE:A36',
+                         'T10 X W1500 X L6000MODEL-123-456']:
+            for separator in ['X', 'x', '×', '*', '|']:
+                for fields in [None, ['thickness']]:
+                    text = original.replace(' X ', f' {separator} ')
+                    with self.subTest(text=text, fields=fields):
+                        request = OperationRequest(
+                            operation=dict(kind='dimensions', column_ids=['model'], dimensions=dict(
+                                product='철판', fields=fields, delimiter='|' if separator == '|' else None)),
+                            rows=[dict(excel_row=2, values=[text])])
+                        result = execute(request)
+                        self.assertEqual(result.rows[0].values[:-1], [''] * (len(fields) if fields else 3))
+                        self.assertTrue(result.rows[0].values[-1].startswith('확인 필요'))
+                        self.assertEqual(result.changed_count, 0)
+                        self.assertEqual(request.rows[0].values, [text])
+
     def test_connected_thickness_ignores_other_fields_unit_conflict_and_sign(self):
         for original, expected in [
             ('T 10 mm X W 150 cm X L 6000', ['10', '추출']),

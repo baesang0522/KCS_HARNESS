@@ -155,6 +155,9 @@ class DimensionParser:
             candidate = tuples[0][0].strip()
             fragments.append(candidate)
             before, after = text[:tuples[0].start()], text[tuples[0].end():]
+            # 마지막 조각에서 실패해 짧아진 후보를 완전한 치수 묶음으로 확정하지 않는다.
+            if re.match(r'\s*' + self.separator, after, re.I):
+                reason = '연결된 치수 표기 확인'
             if re.search(r'(?:[~≤≥<>±]|[<>]=|\bto)\s*$', before, re.I) or re.match(r'\s*\(?\s*(?:[~≤≥<>±]|이상|이하|초과|미만|to\b)', after, re.I):
                 reason = '범위·공차 표기 확인'
             if re.match(r'\s*(?:ft|feet|foot|um|µm|μm|nm|yd|yard|kg|g|lbs?|oz|mm[²³23]|cm[²³23]|m[²³23]|㎛|㎚|㎟)(?!\w)', after, re.I) or re.match(r'\s*\(\s*(?:' + UNIT_PATTERN + r')(?!\w)', after, re.I):
