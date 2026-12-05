@@ -174,13 +174,17 @@ class DimensionParser:
                     reason = '같은 치수 여러 개'
                 values = [VALUE.fullmatch((part[2] or part[3]).strip()) for part in parts]
                 for field, part, value in zip(fields, parts, values):
+                    # 숫자에 붙은 미지원 접미사는 다른 항목이어도 모델 코드와 구별할 수 없다.
+                    if value and value[2] and value[2].lower() not in UNITS and not value[0][value.start(2)-1].isspace():
+                        reason = '모델명·치수 표기 확인'
                     if (not value or value[2] and value[2].lower() not in UNITS) and not (thickness_only and part[1] and field != 'thickness'):
                         reason = '단위·범위 표기 확인'
                 explicit = {UNITS[value[2].lower()] for value in values if value and value[2].lower() in UNITS}
-                if len(explicit) > 1 and any(value and not value[2] for value in values):
+                labelled_unit = rules.unit if all(part[1] for part in parts) else None
+                if not labelled_unit and len(explicit) > 1 and any(value and not value[2] for value in values):
                     reason = '단위 확인'
                 else:
-                    inherited = next(iter(explicit)) if len(explicit) == 1 else rules.unit or 'mm'
+                    inherited = labelled_unit or (next(iter(explicit)) if len(explicit) == 1 else rules.unit or 'mm')
                     assumed_unit |= not explicit and rules.unit is None
                     for field, value in zip(fields, values):
                         if value and (not value[2] or value[2].lower() in UNITS):

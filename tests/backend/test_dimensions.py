@@ -75,6 +75,31 @@ class DimensionTests(unittest.TestCase):
         self.assertEqual(self.parse('AXIS10XW1500XL6000', labels={'thickness':'AXIS'})[0][:3],
                          ['10', '1500', '6000'])
 
+    def test_connected_labels_keep_the_user_unit_for_unitless_values(self):
+        for original in ['T 10 X W 20 cm X L 30 cm', 'T10XW20cmXL30cm',
+                         'T10XW20cmXL3m']:
+            with self.subTest(original=original):
+                result = execute(OperationRequest(
+                    operation=dict(kind='dimensions', column_ids=['model'],
+                                   dimensions=dict(product='철판', fields=['thickness'], unit='mm')),
+                    rows=[dict(excel_row=2, values=[original])]))
+                self.assertEqual(result.rows[0].values, ['10', '추출'])
+                self.assertEqual(result.changed_count, 1)
+        self.assertEqual(self.parse('T1cmXW20XL30', unit='mm')[0],
+                         ['10', '20', '30', '추출'])
+
+    def test_connected_model_suffix_is_ambiguous_even_for_thickness_only(self):
+        for original in ['T10XW1500XL6000MODEL', 'T10XW1500MODELXL6000',
+                         'T10XW1500XL6000XYZ']:
+            with self.subTest(original=original):
+                result = execute(OperationRequest(
+                    operation=dict(kind='dimensions', column_ids=['model'],
+                                   dimensions=dict(product='철판', fields=['thickness'])),
+                    rows=[dict(excel_row=2, values=[original])]))
+                self.assertEqual(result.rows[0].values[0], '')
+                self.assertTrue(result.rows[0].values[-1].startswith('확인 필요'))
+                self.assertEqual(result.changed_count, 0)
+
     def test_connected_model_codes_and_ambiguous_candidates_are_not_confirmed(self):
         for original in ['MODEL AB12XCD34', 'MODEL AB12X1500X6000', 'MODEL AT10XW1500XL6000',
                          'T10XW1500XL6000MODEL', '외형 100X200 / 포장 300X400',
