@@ -5,7 +5,7 @@ const {createDOM}=require('../helpers/taskpane_dom.cjs');
 function setup(existing=true) {
     const host=createHost({rows:1001,calculateValue:()=>42}),dom=createDOM();
     host.load('formula/formula_sheet.js');
-    dom.load('operations/write_recovery.js');dom.load('formula/formula.js');
+    dom.load('common/write_recovery.js');dom.load('formula/formula.js');
     let timer,handlers,preview,shown=0;
     const requests=[],messages=[],states=[];
     dom.window.setTimeout=fn=>{timer=fn;};

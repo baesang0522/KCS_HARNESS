@@ -92,6 +92,7 @@ flowchart TD
 | `services/investigation/service.py` | 수정 충돌 검사·조건 저장·작업표 연결·검토 반영·조사 문맥 |
 | `services/operations/schemas.py` | 정제 설정·입출력·행 조건·작업표 문맥 검증 |
 | `services/operations/rules.py`, `service.py` | 문자열 규칙·후보 추출과 실제 연산 결과 계산 |
+| `services/operations/supplier_matching.py`, `model_matching.py` | 반영된 PDF 기준 목록과 작업표의 거래처·모델명 비교 |
 | `services/operations/jobs.py` | 정제 작업·미리보기·적용 상태와 실행 이력 |
 | `services/formula/schemas.py`, `planner.py`, `service.py` | 수식 데이터 형식, 계획 생성·범위 검증, 승인·완료 상태 |
 | `services/documents/schemas.py`, `service.py`, `extractor.py` | PDF 자료형·용량 검사·별도 프로세스 추출 |
@@ -99,7 +100,7 @@ flowchart TD
 | `services/recommendation/schemas.py`, `selection.py` | AI 의견 요청·결과 형식, 대상 열 조합의 빈도 상위 100개 선정 |
 | `services/recommendation/analysis.py`, `service.py` | 분석·제안 검증과 대화 요청·결과 연결 |
 | `services/workspace.py` | 기능 공통의 실제 열 ID 선택·검증 |
-| `services/similarity.py`, `supplier_matching.py` | 유사도 계산, 반영된 PDF 거래처 기준과 실제 값 비교 |
+| `services/similarity.py` | 작업표 유사도 검사와 PDF 거래처 매칭에 쓰는 유사도 점수 계산 |
 | `services/execution_history.py` | 같은 작업표의 정제·수식 이력을 모델 문맥에 연결 |
 | `services/write_recovery.py` | 쓰기 증거와 현재 셀 관측으로 완료 여부 판정 |
 | `services/errors.py`, `error_messages.json`, `debug_log.py` | 오류 종류·공통 문구·콘솔 진단 로그 |
@@ -126,7 +127,8 @@ flowchart TD
 | `workspace/result_dependencies.js` | 입력·범위 변경에 따른 후속 결과 재검토 판단 |
 | `operations/operations.js`, `operations_ui.js` | 정제 미리보기·적용·최종 기록과 화면 표시 |
 | `operations/operation_jobs.js`, `extraction_suggestions.js` | 서버 정제 작업 통신, 전체 대상 추출 패턴 추천 |
-| `operations/operations_sheet.js`, `write_recovery.js` | 조건 행 읽기·셀 쓰기, 쓰기 증거 수집·복구 화면 |
+| `operations/operations_sheet.js` | 조건 행 읽기·셀 쓰기 |
+| `common/write_recovery.js` | 정제·수식 쓰기 증거 수집과 완료 여부 확인·복구 화면 |
 | `formula/formula.js`, `formula_ui.js` | 수식 계획·확인·적용 진행과 표시 |
 | `formula/formula_sheet.js`, `workspace_formula.js` | 실제 수식 계산·값 고정, 작업표 입력·출력 범위와 결과 열 식별 |
 | `documents/documents.js`, `documents.css` | PDF 첨부·목록·추출내용 패널 |

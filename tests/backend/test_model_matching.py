@@ -20,7 +20,7 @@ from repositories.conversation_repository import MemoryConversation, MemoryConve
 from services.documents.schemas import DocumentWorkspace
 from services.errors import ServiceError
 from services.investigation.schemas import Condition, ItemTarget
-from services.model_matching import compare
+from services.operations.model_matching import compare
 from services.operations.jobs import operation_history_context
 from services.operations.schemas import Row
 

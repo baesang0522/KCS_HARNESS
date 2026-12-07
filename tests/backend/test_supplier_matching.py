@@ -15,7 +15,7 @@ from services.operations.schemas import Row, Operation
 from pydantic import ValidationError
 from services.errors import ConflictError
 from services.write_recovery import WriteEvidence, WriteObservation, save_evidence, recover, validate_evidence
-from services.supplier_matching import compare
+from services.operations.supplier_matching import compare
 from services.similarity import score
 from agents.request_tools import build_request_tools
 from agents.execution_tools import execution_tools
@@ -35,7 +35,7 @@ class SupplierMatchingTests(unittest.TestCase):
         rows = [Row(excel_row=i+2, values=[v]) for i, v in enumerate(['above', 'boundary', 'below', ''])]
         scores = {'ABOVE': 84.615385, 'BOUNDARY': 80, 'BELOW': 79.9999996}
         for method in ['auto', 'levenshtein', 'sequence']:
-            with patch('services.supplier_matching.score', side_effect=lambda a,b,m: scores[a]) as calculate:
+            with patch('services.operations.supplier_matching.score', side_effect=lambda a,b,m: scores[a]) as calculate:
                 result = compare(rows, refs, method, threshold=80)
             self.assertEqual([r.values for r in result.rows], [['뒤','84.615385'], ['뒤','80'], ['','80'], ['','']])
             if method == 'auto':
@@ -43,7 +43,7 @@ class SupplierMatchingTests(unittest.TestCase):
                 self.assertFalse(any(c.args[0] != 'BELOW' and c.args[2] == 'sequence' for c in calculate.call_args_list))
         self.assertEqual(compare(rows[:1], refs, 'sequence', threshold=0).rows[0].values[0], '뒤')
         self.assertEqual(compare([Row(excel_row=2, values=['A'])], refs, threshold=100).rows[0].values, ['앞','100'])
-        with patch('services.supplier_matching.score', return_value=84.615385):
+        with patch('services.operations.supplier_matching.score', return_value=84.615385):
             self.assertEqual(compare(rows[:1], refs, threshold=84.7).rows[0].values[0], '')
             self.assertEqual(compare(rows[:1], refs, threshold=84.6).rows[0].values[0], '뒤')
 
@@ -57,7 +57,7 @@ class SupplierMatchingTests(unittest.TestCase):
         self.source['operation'] = tool.invoke({'threshold':80})['operation']
         job = self.create()
         self.assertEqual(job['source']['operation']['similarity_threshold'], 80)
-        with patch('services.supplier_matching.score', return_value=84.615385):
+        with patch('services.operations.supplier_matching.score', return_value=84.615385):
             response=self.client.post(self.url('preview'),json={'rows':[{'excel_row':2,'values':['company']}]})
         self.assertEqual(response.status_code,200,response.text)
         self.assertEqual(response.json()['rows'][0]['values'], ['우한 스틸','84.615385'])
@@ -68,7 +68,7 @@ class SupplierMatchingTests(unittest.TestCase):
     def test_n_by_N_over_old_pair_limit_and_each_duplicate_computed_once(self):
         refs = [dict(group=str(i), company_name=f'COMPANY {i:04}') for i in range(20)]
         rows = [Row(excel_row=i+2, values=[f'COMPANY {i%3000:04}']) for i in range(6000)]
-        with patch('services.supplier_matching.score', wraps=score) as calculate:
+        with patch('services.operations.supplier_matching.score', wraps=score) as calculate:
             result = compare(rows, refs, "levenshtein")
             self.assertEqual(calculate.call_count, 60000)
         self.assertEqual(len(result.rows),6000)
@@ -208,7 +208,7 @@ class SupplierMatchingTests(unittest.TestCase):
         scores={'FIRST':{'levenshtein':[90,90],'sequence':[100,0]},
                 'FALLBACK':{'levenshtein':[80,80],'sequence':[95,95]},
                 'NONE':{'levenshtein':[70,80],'sequence':[60,65]}}
-        with patch('services.supplier_matching.score',side_effect=lambda a,b,m:scores[a][m][['A','B'].index(b)]) as calculate:
+        with patch('services.operations.supplier_matching.score',side_effect=lambda a,b,m:scores[a][m][['A','B'].index(b)]) as calculate:
             result=compare(rows,refs)
         self.assertEqual([r.values for r in result.rows],[['뒤','90'],['뒤','95'],['','65'],['뒤','95'],['','']])
         self.assertEqual(calculate.call_count,10)

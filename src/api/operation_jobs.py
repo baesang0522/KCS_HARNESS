@@ -16,8 +16,8 @@ from services.operations.jobs import (
     OutputPlacement,
 )
 from services.operations.schemas import OperationResponse
-from services.supplier_matching import references, validate_references
-from services import model_matching
+from services.operations.supplier_matching import references, validate_references
+from services.operations import model_matching
 
 router = APIRouter(prefix="/operation-jobs", tags=["Operations"])
 

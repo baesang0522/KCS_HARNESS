@@ -1,7 +1,7 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {createInvestigationHost}=require('../helpers/investigation_host.cjs');
 test('recovery captures raw values and compares without writing; changed identities or moved columns never silently match',async()=>{
- const host=createInvestigationHost();host.load('operations/write_recovery.js');
+ const host=createInvestigationHost();host.load('common/write_recovery.js');
  const f=host.workspace(['id','입력','결과'],[[1,'a',''],[2,'b','']]);
  const info=await host.window.workspaceTable.layout(host.context,f.work),api=host.window.writeRecoverySheet;
  const proof=await api.capture(host.context,info.sheet,info,[{row_start:1,row_count:2,column_start:2,column_id:String(f.work.columns[1].column_id)}],()=>[['A'],['B']]);
@@ -22,7 +22,7 @@ test('a failure to persist prewrite evidence prevents value writes',async()=>{
 
 test('recovery UI records a lost acknowledgement and restores metadata without reusing the write endpoint',async()=>{
  const {createDOM}=require('../helpers/taskpane_dom.cjs');const h=createDOM(),host=createInvestigationHost();
- h.sandbox.Excel=host.Excel;h.load('workspace/table_reader.js');h.load('operations/write_recovery.js');
+ h.sandbox.Excel=host.Excel;h.load('workspace/table_reader.js');h.load('common/write_recovery.js');
  const f=host.workspace(['id','입력','결과'],[[1,'a','']]),info=await host.window.workspaceTable.layout(host.context,f.work);
  const proof=await h.window.writeRecoverySheet.capture(host.context,info.sheet,info,[{row_start:1,row_count:1,column_start:2,column_id:String(f.work.columns[1].column_id)}],()=>[['A']]);
  f.sheet.cells[1][2]='A';const before=structuredClone(f.sheet.cells),requests=[];let restored=0,busy=false;
@@ -38,7 +38,7 @@ test('recovery UI records a lost acknowledgement and restores metadata without r
 });
 
 test('manual recovery conclusion requires a chat note and confirmation without rewriting cells',async()=>{
- const {createDOM}=require('../helpers/taskpane_dom.cjs'),h=createDOM();h.load('operations/write_recovery.js');let cid='active';const requests=[];
+ const {createDOM}=require('../helpers/taskpane_dom.cjs'),h=createDOM();h.load('common/write_recovery.js');let cid='active';const requests=[];
  const job={kind:'operation',job_id:'job',status:'UNKNOWN',conversation_id:'original',evidence:null,checks:[]};
  const controller=h.window.createWriteRecovery({messages:h.messages,getConversationId:()=>cid,getWorkspace:()=>null,isBusy:()=>false,setBusy(){},
  api:{requestJson:async(url,options)=>{if(!options)return [job];requests.push({url,body:JSON.parse(options.body)});return {...job,checks:[{result:'partial'}]};}}});
