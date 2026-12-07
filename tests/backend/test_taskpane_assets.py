@@ -43,6 +43,8 @@ class TaskpaneAssetsTests(unittest.TestCase):
             ('formula/workspace_formula.js', 'workspace/workspace.js'),
             ('workspace/workspace_actions.js', 'workspace/workspace.js'),
             ('operations/extraction_suggestions.js', 'operations/operations.js'),
+            ('common/write_recovery.js', 'operations/operations.js'),
+            ('common/write_recovery.js', 'formula/formula.js'),
             ('chat/chat.js', 'taskpane.js'),
             ('documents/documents.js', 'taskpane.js'),
             ('chat/task_messages.js', 'taskpane.js'),

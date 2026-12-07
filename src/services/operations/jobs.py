@@ -172,11 +172,11 @@ def preview_job(job: OperationJob, payload: JobPreview):
     if job.selected_count is not None and payload.selected_count != job.selected_count:
         raise ValueError("분석 대상 행 수가 바뀌었습니다. 새 미리보기를 만드세요.")
     if request.operation.kind == "match_suppliers":
-        from services.supplier_matching import compare
+        from services.operations.supplier_matching import compare
         result = compare(request.rows, job.supplier_references, request.operation.similarity_method or "auto",
                          threshold=request.operation.similarity_threshold if request.operation.similarity_threshold is not None else 90)
     elif request.operation.extraction_mode == "pdf":
-        from services.model_matching import compare
+        from services.operations.model_matching import compare
         result = compare(request.rows, job.model_references)
     else:
         result = execute(request)
