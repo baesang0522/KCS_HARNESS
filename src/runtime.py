@@ -25,10 +25,6 @@ class CustomsHarness:
     recommendation_prompt: str
     advice_model: BaseChatModel | CodexModel | None = None
 
-    @property
-    def tool_choice(self) -> str:
-        return "auto" if self.settings.llm.provider == "ninfer" else "required"
-
     async def respond(self, prompt: str, payload: dict) -> AIMessage:
         response = await self.model.ainvoke([
             SystemMessage(content=prompt),
