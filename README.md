@@ -26,9 +26,7 @@ Python 3.12 이상, `uv`, Codex CLI가 필요하다. `codex login`으로 ChatGPT
 KCS_ENV=external ./start-external.sh
 ```
 
-`external`의 llama.cpp 연결 주소·모델명은 `src/config.yml`의 `environments.external.llm`에서 설정한다. 모델명 기본값은 `gemma4-12b`이며 서버가 모델 ID를 검증하는 경우 `/v1/models`에 표시되는 ID와 맞춘다.
-
-내부 V100을 NInfer로 전환할 때는 `environments.internal.llm`의 `provider`를 `ninfer`로 지정하고 `base_url`과 `model`을 서빙 중인 엔드포인트와 모델 ID에 맞춘다. 이 설정에서는 채팅 요청이 여러 도구를 `tool_choice: auto`로 전달한다. 모델이 텍스트만 반환하면 해당 단계는 실패로 처리한다. 기존 llama.cpp 설정은 `provider: openai_compatible`과 `tool_choice: required`를 유지한다.
+`external`은 내부망과 같은 llama.cpp 어댑터와 추론 옵션을 사용한다. 연결 주소·모델명은 `src/config.yml`의 `environments.external.llm`에서 설정한다. 모델명 기본값은 `gemma4-12b`이며 서버가 모델 ID를 검증하는 경우 `/v1/models`에 표시되는 ID와 맞춘다. `external-sj`의 OpenAI 연결과 `internal` 설정은 별도로 유지한다.
 
 - 화면: [Excel 작업창](http://localhost:8000/static/excel/taskpane-current.html)
 - API: [API 문서](http://localhost:8000/docs)
