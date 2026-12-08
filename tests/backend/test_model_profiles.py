@@ -27,6 +27,7 @@ class ModelProfileTests(unittest.IsolatedAsyncioTestCase):
             with TestClient(app) as client:
                 self.assertEqual(client.get('/health').json(), {'status': 'ok'})
                 self.assertIsInstance(app.state.runtime.model, CodexModel)
+                self.assertEqual(app.state.runtime.tool_choice, 'required')
                 self.assertIs(app.state.runtime.advice_model, app.state.runtime.model)
                 self.assertEqual(app.state.runtime.model.model, 'test-codex-model')
                 self.assertEqual(app.state.runtime.model.reasoning_effort, 'none')

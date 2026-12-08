@@ -99,7 +99,7 @@ async def run_request_graph(runtime, messages, task_context: dict, *, log_contex
                             for item in tools if isinstance(item, BaseTool))
     model = runtime.model.bind_tools(
         tools,
-        tool_choice="required",
+        tool_choice=getattr(runtime, "tool_choice", "required"),
         parallel_tool_calls=False,
     )
 
