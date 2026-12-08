@@ -11,7 +11,7 @@ CONFIG_PATH = Path(__file__).with_name("config.yml")
 class LLMSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    provider: Literal["openai_compatible", "codex_cli"]
+    provider: Literal["openai_compatible", "ninfer", "codex_cli"]
     reasoning_effort: Literal["none", "low", "medium", "high", "xhigh", "max"] | None = None
     base_url:str = ""
     model:str
@@ -88,11 +88,11 @@ def load_settings() -> Settings:
         raise ValueError("llm.model이 비어 있습니다.")
 
     if (
-        settings.llm.provider == "openai_compatible"
+        settings.llm.provider in {"openai_compatible", "ninfer"}
         and not settings.llm.base_url.strip()
     ):
         raise ValueError(
-            "openai_compatible 모델에는 llm.base_url이 필요합니다."
+            f"{settings.llm.provider} 모델에는 llm.base_url이 필요합니다."
         )
 
     return settings
