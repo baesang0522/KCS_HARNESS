@@ -54,7 +54,7 @@ async function setup(useTaskpane = false) {
         onConversationChanged:id=>Promise.all([h.documents.load(id),h.investigation.load(id)]),
         onBusy:()=>h.documents?.updateControls()});
     const shared={api:h.api,isBusy:h.chat.isBusy,setBusy:h.chat.setBusy,beginRequest:h.chat.beginRequest,endRequest:h.chat.endRequest,checkRequest:h.chat.checkRequest,reportStop:h.chat.reportStop};
-    h.investigation=h.window.createInvestigationController({messages:h.messages,...shared,getWorkspace:()=>null,onChanged:()=>h.documents?.render()});
+    h.investigation=h.window.createInvestigationController({messages:h.messages,...shared,getWorkspace:()=>null,getDocuments:()=>h.documents.items(),onChanged:()=>h.documents?.render()});
     h.documents=h.window.createDocumentsController({...shared,beforeUpload:h.investigation.prepare,readConditions:h.investigation.extract,
         reviewInfo:h.investigation.info,applyReview:h.investigation.previewApply,preprocessReview:async()=>{}});
     await h.chat.initialize();
@@ -114,6 +114,61 @@ test('reflection button rechecks an existing edited sheet after a late extractio
  assert.equal(h.calls.filter(c=>c.url.includes('/extractions/')).length,1);
 });
 
+test('reflection saves the reuploaded PDF and preserves the unfinished attachment for retry',async()=>{
+ const h=await setup(true), button=h.node('documents-apply');
+ h.excel.beforeSync=()=>{if(h.excel.sheets.length)throw Error('검토 시트 작성 실패');};
+ await h.upload('거래처.pdf');
+ h.excel.beforeSync=null;
+ const first=h.documents.items()[0], unfinished=h.excel.sheets[0];
+ assert.deepEqual(h.state.reviews[first.document_id],[supplier]);
+ unfinished.cells[4][1]='이전 첨부의 수정';
+ await h.upload('거래처.pdf');
+ const second=h.documents.items()[1], ready=h.excel.sheets[1];
+ ready.cells[4][1]='새 첨부의 수정';
+ await button.emit('click');
+ assert.match(h.chatText(),/새 첨부의 수정/);
+ assert.match(h.chatText(),/첨부 1 · 거래처\.pdf.*검토 시트.*재시도/s);
+ assert.match(h.chatText(),/첨부 2 · 거래처\.pdf/);
+ await h.messages.command('취소');
+ const saves=()=>h.calls.filter(c=>c.opts.method==='PUT'&&c.url.includes('/reviews/')).map(c=>c.url.split('/').pop());
+ assert.deepEqual(saves(),[]);
+ assert.equal(h.chat.isBusy(),false);
+ await button.emit('click');
+ await h.messages.command('적용');
+ assert.deepEqual(saves(),[second.document_id]);
+ assert.equal(h.state.reviews[second.document_id][0].target.company_name,'새 첨부의 수정');
+ assert.deepEqual(h.state.reviews[first.document_id],[supplier]);
+ assert.deepEqual(h.state.conditions.map(c=>c.status),['candidate','confirmed']);
+ assert.match(h.node('documents-status').textContent,/첨부 2 · 거래처\.pdf/);
+ assert.match(h.node('documents-status').textContent,/첨부 1 · 거래처\.pdf.*검토 시트/s);
+ await button.emit('click');
+ assert.match(h.node('documents-status').textContent,/반영할 수정 내용이 없어요.*첨부 1 · 거래처\.pdf/s);
+ assert.equal(h.action('적용'),undefined);
+ await assert.rejects(h.investigation.previewApply([first.document_id]),/첨부 1 · 거래처\.pdf.*검토 시트.*재시도/s);
+ assert.equal(h.chat.isBusy(),false);
+ assert.equal(await h.investigation.extract(first.document_id,first.filename),true);
+ assert.equal(h.calls.filter(c=>c.url.includes('/extractions/')).length,2);
+ assert.equal(unfinished.cells[4][1],'이전 첨부의 수정');
+ assert.equal(ready.cells[4][1],'새 첨부의 수정');
+});
+
+test('reflection approval rejects edits after preview and a switch to another investigation',async()=>{
+ const h=await setup(true);
+ await h.upload('거래처.pdf');
+ const sheet=h.excel.sheets[0], button=h.node('documents-apply');
+ await button.emit('click');
+ sheet.cells[4][1]='확인 후 변경';
+ await h.messages.command('적용');
+ assert.match(h.node('documents-status').textContent,/확인 이후 검토 시트가 바뀌었어요/);
+ await button.emit('click');
+ await h.investigation.load('other');
+ await h.messages.command('적용');
+ assert.match(h.chatText(),/조사가 바뀌었어요/);
+ assert.equal(h.calls.filter(c=>c.url.includes('/reviews/')).length,0);
+ assert.equal(sheet.cells[4][1],'확인 후 변경');
+ assert.equal(h.chat.isBusy(),false);
+});
+
 test('reflection click after model extraction failure explains the missing review instead of doing nothing',async()=>{
  const h=await setup(true),original=h.api.requestJson;
  h.api.requestJson=async(url,opts)=>{if(url.includes('/extractions/'))throw Error('모델 추출 실패');return original(url,opts);};
@@ -124,6 +179,15 @@ test('reflection click after model extraction failure explains the missing revie
  assert.match(h.node('documents-status').textContent,/추출.*완료.*재시도/);
  assert.equal(h.calls.filter(c=>c.url.includes('/reviews/')).length,0);
  assert.equal(h.action('적용'),undefined);
+ h.api.requestJson=original;
+ await h.upload('거래처.pdf');
+ const second=h.documents.items()[1];
+ h.excel.sheets[0].cells[4][1]='재첨부 후 수정';
+ await h.node('documents-apply').emit('click');
+ assert.match(h.chatText(),/첨부 1 · 거래처\.pdf.*추출.*재시도/s);
+ await h.messages.command('적용');
+ assert.equal(h.state.reviews[second.document_id][0].target.company_name,'재첨부 후 수정');
+ assert.equal(Object.keys(h.state.reviews).length,1);
 });
 
 for(const phase of ['server','excel','metadata']) test(`reflection waiting on ${phase} can be stopped and chat resumes before the late response`,async()=>{

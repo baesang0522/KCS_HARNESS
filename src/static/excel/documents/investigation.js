@@ -161,38 +161,52 @@
             try {
                 progress('PDF 수정 반영 준비 · 서버의 조사 상태를 확인하고 있어요…');
                 await prepare(run);
-                var ids = documentIds || Object.keys(state.reviews || {});
+                var attachments = options.getDocuments ? options.getDocuments() : [];
+                var names = new Map(attachments.map(function (doc, index) {
+                    return [doc.document_id, '첨부 ' + (index + 1) + ' · ' + doc.filename];
+                }));
+                var ids = documentIds || Array.from(new Set([...names.keys(), ...Object.keys(state.reviews || {})]));
                 if (!ids.length) throw new Error('PDF 추출이 완료되지 않아 반영할 검토 시트가 없어요. 채팅으로 해당 PDF의 추출 재시도를 요청해 주세요.');
-                for (var id of ids) {
+                var skipped = [];
+                for (var [index, id] of ids.entries()) {
                     options.checkRequest(run);
-                    progress('PDF 수정 반영 준비 · Excel 검토 시트를 읽고 있어요… ' + (drafts.length + 1) + '/' + ids.length);
-                    if (!Object.prototype.hasOwnProperty.call(state.document_notes, id)) throw new Error('PDF 추출이 완료되지 않았어요. 채팅으로 해당 PDF의 추출 재시도를 요청해 주세요.');
-                    if (!await waitForRead(run, sheet.isReady(cid, id, state.reviews[id] || []))) throw new Error('검토 시트 작성이 완료되지 않았어요. 해당 PDF의 추출 재시도를 요청해 주세요. 기존 시트의 수정 내용은 유지돼요.');
+                    progress('PDF 수정 반영 준비 · Excel 검토 시트를 읽고 있어요… ' + (index + 1) + '/' + ids.length);
+                    var extracted = Object.prototype.hasOwnProperty.call(state.document_notes, id);
+                    var ready = extracted && await waitForRead(run, sheet.isReady(conversationId, id, state.reviews[id] || []));
                     options.checkRequest(run);
-                    var draft = await waitForRead(run, sheet.read(cid, id));
-                    options.checkRequest(run);
-                    if (!draft) throw new Error('PDF 검토 시트를 먼저 준비해 주세요.');
                     if (version !== expected) return;
+                    var draft = ready ? await waitForRead(run, sheet.read(conversationId, id)) : null;
+                    options.checkRequest(run);
+                    if (version !== expected) return;
+                    var name = names.get(id) || id;
+                    if (!draft) {
+                        readySheets.delete(id);
+                        skipped.push(name + ' (' + (extracted ? '검토 시트 작성 미완료' : 'PDF 추출 미완료') + ')');
+                        continue;
+                    }
                     readySheets.add(id); failed.delete(id);
                     var current = state.reviews[id] || [];
                     var changed = sheet.canonical(draft.rows) !== sheet.canonical(current) || sheet.canonical(draft.baseline) !== sheet.canonical(current);
                     var pending = state.conditions.some(function (condition) { return condition.source_document_id === id && condition.status !== 'confirmed'; });
-                    drafts.push({id: id, draft: draft, changed: changed, pending: pending});
+                    drafts.push({id: id, name: name, draft: draft, changed: changed, pending: pending});
                 }
+                var exclusion = skipped.length ? '\n반영 제외: ' + skipped.join(', ') + '. 채팅으로 해당 첨부의 추출 재시도를 요청해 주세요.' : '';
+                if (!drafts.length) throw new Error('반영할 검토 시트가 없어요.' + exclusion);
                 var changedDrafts = drafts.filter(function (item) { return item.changed; });
                 drafts = changedDrafts.length ? changedDrafts : drafts.filter(function (item) { return item.pending; });
-                if (!drafts.length) { status('반영할 수정 내용이 없어요.'); return; }
+                if (!drafts.length) { status('반영할 수정 내용이 없어요.' + exclusion); return; }
                 var label = changedDrafts.length ? '수정 내용' : '검토 내용';
+                var target = skipped.length ? drafts.map(function (item) { return item.name; }).join(', ') : 'PDF ' + drafts.length + '개';
                 if (version !== expected) return;
                 var rows = drafts.flatMap(function (item) { return item.draft.rows.map(function (row) { return [{supplier: '거래처', item: '품목', other: '기타'}[row.target.kind] + ' · ' + sheet.values(row).slice(0, -1).join(' · '), (row.source_pages || []).join(', ')]; }); });
-                options.messages.confirm('PDF ' + drafts.length + '개의 ' + label + ' ' + rows.length + '건을 반영할까?', {apply: async function () {
+                options.messages.confirm(target + '의 ' + label + ' ' + rows.length + '건을 반영할까?' + exclusion, {apply: async function () {
                     if (cid !== conversationId || version !== expected) throw new Error('조사가 바뀌었어요. 다시 요청하세요.');
                     var batch = {completed: 0};
                     for (var item of drafts) {
                         if (!await apply(item.id, item.draft, batch)) return;
                         batch.completed++;
                     }
-                    status('PDF ' + batch.completed + '개의 ' + label + '을 반영했어요.');
+                    status(target + '의 ' + label + '을 반영했어요.' + exclusion);
                 }, cancel: function () { status('조사 조건 반영을 취소했어요. 검토 시트 수정값은 남아 있어요.'); }}, ['조건 내용', '근거 페이지'], rows);
             } catch (error) {
                 if (run.cancelled || error.name === 'AbortError') {

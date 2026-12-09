@@ -132,6 +132,7 @@
         isReady: function () { return ready; }, isBusy: chat.isBusy, setBusy: chat.setBusy, getConversationId: chat.getConversationId
     });
     investigation = window.createInvestigationController({messages: messages, api: api, getWorkspace: workspace.referenceTarget,
+        getDocuments: function () { return documents.items(); },
         onChanged: function () { if (documents) documents.render(); }, isBusy: chat.isBusy, setBusy: chat.setBusy,
         beginRequest: chat.beginRequest, endRequest: chat.endRequest, checkRequest: chat.checkRequest, reportStop: chat.reportStop});
     reviewPreprocess = window.createReviewPreprocess({messages: messages, api: api, getConversationId: chat.getConversationId, isBusy: chat.isBusy, setBusy: chat.setBusy});
