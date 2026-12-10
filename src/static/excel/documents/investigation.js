@@ -40,15 +40,21 @@
             if (expected !== version) throw new Error('대화가 바뀌었어요.');
             state = result; render(); return state;
         }
+        async function reviewReadiness(conversationId, did, rows) {
+            var issue;
+            var ready = await sheet.isReady(conversationId, did, rows, function (message) { issue = message; });
+            return {ready: ready, issue: issue};
+        }
         async function load(id) {
             version++; cid = id; state = null; binding = null; readySheets = new Set(); extracting = new Set(); failed = new Map();
             var expected = version;
             try {
                 await refresh();
                 for (var did of Object.keys(state.reviews || {})) {
-                    var ready = await sheet.isReady(id, did, state.reviews[did]);
+                    var check = await reviewReadiness(id, did, state.reviews[did]);
                     if (expected !== version) return;
-                    if (ready) readySheets.add(did);
+                    if (check.ready) readySheets.add(did);
+                    else if (check.issue) failed.set(did, check.issue);
                 }
                 render();
             } catch (error) { if (expected === version) status(error.message); }
@@ -130,7 +136,8 @@
             options.setBusy(true);
             try {
                 await prepare();
-                if (!await sheet.isReady(conversationId, documentId, state.reviews[documentId] || [])) throw new Error('검토 시트 작성이 완료되지 않았어요. 해당 PDF의 추출 재시도를 요청해 주세요. 기존 시트의 수정 내용은 유지돼요.');
+                var check = await reviewReadiness(conversationId, documentId, state.reviews[documentId] || []);
+                if (!check.ready) throw new Error(check.issue || '검토 시트 작성이 완료되지 않았어요. 해당 PDF의 추출 재시도를 요청해 주세요. 기존 시트의 수정 내용은 유지돼요.');
                 var draft = await sheet.read(conversationId, documentId);
                 if (!draft) throw new Error('먼저 검토 시트를 열어 주세요.');
                 if (approvedDraft && sheet.canonical(draft.rows) !== sheet.canonical(approvedDraft.rows)) throw new Error('확인 이후 검토 시트가 바뀌었어요. 수정 반영을 다시 요청하세요.');
@@ -180,16 +187,17 @@
                     options.checkRequest(run);
                     progress('PDF 수정 반영 준비 · Excel 검토 시트를 읽고 있어요… ' + (index + 1) + '/' + ids.length);
                     var extracted = Object.prototype.hasOwnProperty.call(state.document_notes, id);
-                    var ready = extracted && await waitForRead(run, sheet.isReady(conversationId, id, state.reviews[id] || []));
+                    var check = extracted ? await waitForRead(run, reviewReadiness(conversationId, id, state.reviews[id] || [])) : {};
                     options.checkRequest(run);
                     if (version !== expected) return;
-                    var draft = ready ? await waitForRead(run, sheet.read(conversationId, id)) : null;
+                    var draft = check.ready ? await waitForRead(run, sheet.read(conversationId, id)) : null;
                     options.checkRequest(run);
                     if (version !== expected) return;
                     var name = names.get(id) || id;
                     if (!draft) {
                         readySheets.delete(id);
-                        skipped.push(name + ' (' + (extracted ? '검토 시트 작성 미완료' : 'PDF 추출 미완료') + ')');
+                        if (check.issue) failed.set(id, check.issue);
+                        skipped.push(name + ' (' + (extracted ? '검토 시트 작성 미완료' : 'PDF 추출 미완료') + ')' + (check.issue ? ' · ' + check.issue : ''));
                         continue;
                     }
                     readySheets.add(id); failed.delete(id);

@@ -110,16 +110,60 @@
             return new Set(entries.map(function (entry) { return entry[field]; })).size !== entries.length;
         });
     }
-    async function isReady(cid, did, rows) {
+    async function validateColumns(context, table, entry) {
+        if (!entry.column_ids) {
+            await bindLegacyColumns(context, entry, table);
+            return true;
+        }
+        table.columns.load('items/id,items/index'); await context.sync();
+        columnOrder(table, entry);
+        return false;
+    }
+    async function isReady(cid, did, rows, onIssue) {
         requireExcel();
         return Excel.run(async function (context) {
-            var meta = await storedMetadata(context, cid, did);
-            if (!meta || !meta.entries.length || meta.pending_repair || ambiguousLinks(meta.entries)) return false;
-            for (var entry of meta.entries) {
-                if (!(await reviewLink(context, entry)).table) return false;
+            var meta = await storedMetadata(context, cid, did), upgraded = false;
+            if (!meta || !meta.entries.length || ambiguousLinks(meta.entries)) return false;
+            if (meta.pending_repair) {
+                var issue = onIssue && await pendingRepairIssue(context, meta.pending_repair);
+                if (issue) onIssue(issue);
+                return false;
             }
+            for (var entry of meta.entries) {
+                var link = await reviewLink(context, entry);
+                if (!link.table) {
+                    if (link.error && onIssue) onIssue(kindNames[entry.kind] + ' · ' + link.error);
+                    return false;
+                }
+                try {
+                    if (await validateColumns(context, link.table, entry)) upgraded = true;
+                } catch (error) {
+                    if (onIssue) onIssue(kindNames[entry.kind] + ' · ' + error.message);
+                    return false;
+                }
+            }
+            if (upgraded) { context.workbook.settings.add(key(cid, did), meta); await context.sync(); }
             return rows.every(function (row) { return meta.entries.some(function (entry) { return entry.kind === row.target.kind; }); });
         });
+    }
+    async function worksheetIds(context) {
+        var sheets = context.workbook.worksheets;
+        sheets.load('items/id'); await context.sync();
+        return sheets.items.map(function (sheet) { return sheet.id; });
+    }
+    async function pendingRepairIssue(context, pending) {
+        var message = kindNames[pending.kind] + ' 검토 시트 복구 연결이 미완료예요. ';
+        if (!pending.worksheet_id && !pending.prior_worksheet_ids) {
+            return message + '이전 복구 기록에는 시트 ID가 없어 남은 시트를 확인할 수 없어요. 필요한 수정값을 별도로 보관하고 복구 전 통합문서 버전을 열어 다시 시도해 주세요.';
+        }
+        var ids = await worksheetIds(context);
+        if (pending.worksheet_id) {
+            if (!ids.includes(pending.worksheet_id)) return null;
+        } else {
+            var prior = new Set(pending.prior_worksheet_ids);
+            if (ids.every(function (id) { return prior.has(id); })) return null;
+        }
+        return message + '‘' + pending.name + '’으로 생성된 시트의 값을 확인해 주세요. 이 복구에서 생성된 시트임을 확인할 수 있으면 필요한 값을 별도로 보관하고 시트를 제거한 뒤 다시 시도해 주세요.';
     }
     async function availableSheetName(context, filename, kind) {
         var base = filename.normalize('NFC').replace(/\.pdf$/i, '').trim();
@@ -142,9 +186,8 @@
             if (saved && canonical(meta.baseline) !== canonical(rows)) throw new Error('기존 검토 시트와 저장된 조건이 달라요. 시트의 수정 내용부터 확인하세요.');
             if (ambiguousLinks(meta.entries)) throw new Error('검토 종류나 시트·표 ID가 중복되어 원래 연결을 확인할 수 없어요. 연결이 정상인 통합문서 버전을 사용해 주세요.');
             if (meta.pending_repair) {
-                var pending = meta.pending_repair, unfinished = context.workbook.worksheets.getItemOrNullObject(pending.name);
-                unfinished.load('isNullObject'); await context.sync();
-                if (!unfinished.isNullObject) throw new Error(kindNames[pending.kind] + ' 검토 시트 복구 연결이 미완료예요. ‘' + pending.name + '’ 시트의 값을 확인하고 필요한 값을 별도로 보관한 뒤, 이 복구 중 생성된 시트임을 확인할 수 있으면 해당 시트를 제거하고 다시 시도해 주세요.');
+                var issue = await pendingRepairIssue(context, meta.pending_repair);
+                if (issue) throw new Error(issue);
                 delete meta.pending_repair;
                 context.workbook.settings.add(key(cid, did), meta); await context.sync();
             }
@@ -155,12 +198,7 @@
                     var link = await reviewLink(context, entry);
                     if (link.error) throw new Error(link.error);
                     if (link.missing) { missing.set(entry.kind, index); continue; }
-                    if (!entry.column_ids) {
-                        await bindLegacyColumns(context, entry, link.table); upgraded = true;
-                    } else {
-                        link.table.columns.load('items/id,items/index'); await context.sync();
-                        columnOrder(link.table, entry);
-                    }
+                    if (await validateColumns(context, link.table, entry)) upgraded = true;
                 } catch (error) {
                     throw new Error(kindNames[entry.kind] + ' 검토 연결을 확인하지 못했어요. ' + error.message);
                 }
@@ -176,11 +214,16 @@
                 if (!data.length) data = [headers[kind].map(function () { return ''; })];
                 try {
                     if (replacement) {
-                        // Office 쓰기와 연결 저장 사이에 실패해도 같은 시트를 다시 만들지 않는다.
-                        meta.pending_repair = {kind: kind, name: name};
+                        // 시트 추가 응답이 유실되면 추가 전 ID 목록으로 미완료 시트의 존재를 검사한다.
+                        meta.pending_repair = {kind: kind, name: name, prior_worksheet_ids: await worksheetIds(context)};
                         context.workbook.settings.add(key(cid, did), meta); await context.sync();
                     }
                     var sheet = context.workbook.worksheets.add(name);
+                    if (replacement) {
+                        sheet.load('id'); await context.sync();
+                        meta.pending_repair.worksheet_id = sheet.id;
+                        context.workbook.settings.add(key(cid, did), meta);
+                    }
                     sheet.getRange('A1').numberFormat = [['@']];
                     sheet.getRange('A1').values = [["'" + filename]];
                     sheet.getRange('A2').values = [['표 안에서 수정·추가·행 삭제 후 추가 기능의 수정 내용 반영을 누르세요.']];

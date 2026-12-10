@@ -3,6 +3,7 @@ const {createDOM} = require('../helpers/taskpane_dom.cjs');
 const {createInvestigationHost} = require('../helpers/investigation_host.cjs');
 const supplier = {target:{kind:'supplier',group:'1',category:'제조사',company_name:'회사(ACME)'},source_pages:[1]};
 const item = {target:{kind:'item',group:'1',hs_codes:['7208511000'],specification:'SA516-70',requirements:'134mm 이상'},source_pages:[1]};
+const other = {target:{kind:'other',group:'납품',description:'기존 조건'},source_pages:[1]};
 async function setup(useTaskpane = false) {
     const h=createDOM(), excel=createInvestigationHost();h.excel=excel;h.node=id=>h.document.getElementById(id);
     let serial=0;const docs=new Map();
@@ -18,7 +19,8 @@ async function setup(useTaskpane = false) {
             docs.set(did,doc);return doc;
         }
         if(url.includes('/extractions/')){
-            const {document_id:did}=JSON.parse(opts.body), row=docs.get(did).filename.includes('품목')?item:supplier;
+            const {document_id:did}=JSON.parse(opts.body), filename=docs.get(did).filename;
+            const row=filename.includes('품목')?item:filename.includes('기타')?other:supplier;
             h.state.reviews[did]=[structuredClone(row)];h.state.document_notes[did]=[];
             h.state.conditions.push({source_document_id:did,status:'candidate'});h.state.revision++;
         }
@@ -374,4 +376,65 @@ test('retry reports the PDF and preserves a sheet when the linked table is gone'
  assert.deepEqual(h.calls.filter(c=>c.url.includes('/reviews/')).map(c=>c.url.split('/reviews/')[1]),[other.document_id]);
  assert.deepEqual(h.excel.settings.get(key),before);assert.equal(h.excel.writes.length,writes);
  assert.equal(sheet.cells[4][2],'아직 저장하지 않은 모델');
+});
+
+test('deleted specification column stays incomplete after retry and reload while another PDF can be approved',async()=>{
+ const h=await setup(true);await h.upload('품목.pdf','거래처.pdf');
+ const [itemDoc,supplierDoc]=h.documents.items(),[itemSheet,supplierSheet]=h.excel.sheets;
+ itemSheet.tables.items[0].columns.items.splice(2,1);
+ itemSheet.cells.slice(3).forEach(row=>row.splice(2,1));
+ supplierSheet.cells[4][1]='수정한 거래처';
+ assert.equal(await h.investigation.extract(itemDoc.document_id,itemDoc.filename),false);
+ assert.match(h.node('documents-status').textContent,/품목\.pdf.*연결된 열이 삭제.*되돌/);
+ await h.investigation.load('conversation');
+ assert.equal(h.investigation.info(itemDoc.document_id).ready,false);
+ assert.equal(h.investigation.info(supplierDoc.document_id).ready,true);
+ assert.match(h.node('documents-list').children[0].textContent,/품목\.pdf.*미완료.*열 삭제를 되돌/s);
+ const saves=()=>h.calls.filter(c=>c.opts.method==='PUT'&&c.url.includes('/reviews/'));
+ await h.node('documents-apply').emit('click');
+ assert.match(h.chatText(),/수정한 거래처/);
+ assert.match(h.chatText(),/품목\.pdf.*미완료.*열 삭제를 되돌/s);
+ assert.equal(saves().length,0);
+ await h.messages.command('적용');
+ assert.deepEqual(saves().map(c=>c.url.split('/reviews/')[1]),[supplierDoc.document_id]);
+ assert.equal(h.state.reviews[supplierDoc.document_id][0].target.company_name,'수정한 거래처');
+ assert.deepEqual(h.state.reviews[itemDoc.document_id],[item]);
+});
+
+test('loading a legacy other review binds its roles before headers are renamed and moved',async()=>{
+ const h=await setup(true);await h.upload('기타 조건.pdf');
+ const [doc]=h.documents.items(),[sheet]=h.excel.sheets,key='kcs.pdf-review.conversation.'+doc.document_id;
+ const entry=h.excel.settings.get(key).entries[0],ids=entry.column_ids.slice();
+ delete entry.column_ids;delete entry.legacy;
+ await h.investigation.load('conversation');
+ assert.equal(h.investigation.info(doc.document_id).ready,true);
+ assert.deepEqual(h.excel.settings.get(key).entries[0].column_ids,ids);
+ sheet.cells[3]=['구분 이름','조건 이름','근거 페이지'];
+ sheet.cells[4][1]='편집한 기타 조건';h.excel.moveColumn(sheet,1,0);
+ await h.node('documents-apply').emit('click');
+ assert.match(h.chatText(),/편집한 기타 조건/);
+ assert.equal(h.calls.filter(c=>c.url.includes('/reviews/')).length,0);
+ await h.messages.command('적용');
+ assert.deepEqual(h.state.reviews[doc.document_id],[{...other,target:{...other.target,description:'편집한 기타 조건'}}]);
+});
+
+test('retry never announces success for a renamed sheet left by an interrupted repair',async()=>{
+ const h=await setup(true);await h.upload('품목.pdf');
+ const [doc]=h.documents.items();h.excel.sheets.pop();
+ h.excel.beforeSync=()=>{if(h.excel.sheets.some(sheet=>sheet.tables.items.length))throw Error('복구 쓰기 확인 실패');};
+ assert.equal(await h.investigation.extract(doc.document_id,doc.filename),false);
+ h.excel.beforeSync=null;
+ const [partial]=h.excel.sheets,writes=h.excel.writes.length;
+ partial.name='편집한 검토 시트';partial.cells[4][2]='편집 C';
+ assert.equal(await h.investigation.extract(doc.document_id,doc.filename),false);
+ assert.match(h.node('documents-status').textContent,/품목\.pdf.*복구 연결이 미완료/);
+ assert.doesNotMatch(h.node('documents-status').textContent,/복구했어요|준비됐어요/);
+ assert.deepEqual(h.excel.sheets,[partial]);assert.equal(partial.tables.items.length,1);
+ assert.equal(partial.cells[4][2],'편집 C');assert.equal(h.excel.writes.length,writes);
+ await h.investigation.load('conversation');
+ assert.match(h.node('documents-list').children[0].textContent,/미완료.*복구 연결이 미완료/s);
+ h.excel.sheets.pop();
+ assert.equal(await h.investigation.extract(doc.document_id,doc.filename),true);
+ assert.equal(h.excel.sheets.length,1);
+ assert.match(h.node('documents-status').textContent,/저장된 조건.*복구했어요/);
 });

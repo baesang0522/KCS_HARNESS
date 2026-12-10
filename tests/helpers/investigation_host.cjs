@@ -61,7 +61,7 @@ function createInvestigationHost() {
     }
     const context={sync:async()=>{host.syncs++;if(host.beforeSync)await host.beforeSync(host);},workbook:{
         tables:{getItemOrNullObject(id){return sheets.flatMap(s=>s.tables.items).find(t=>t.id===id||t.name===id)||{isNullObject:true,load(){}};}},
-        worksheets:{add:addSheet,getItem(id){const s=sheets.find(s=>s.id===id||s.name.toLowerCase()===id.toLowerCase());if(!s)throw new Error('sheet not found');return s;},
+        worksheets:{items:sheets,load(){},add:addSheet,getItem(id){const s=sheets.find(s=>s.id===id||s.name.toLowerCase()===id.toLowerCase());if(!s)throw new Error('sheet not found');return s;},
             getItemOrNullObject(id){return sheets.find(s=>s.id===id||s.name.toLowerCase()===id.toLowerCase())||{isNullObject:true,load(){}};}},
         settings:{add:(key,value)=>settings.set(key,structuredClone(value)),getItemOrNullObject:key=>({value:settings.get(key),isNullObject:!settings.has(key),load(){}})} }};
     host.Excel={run:fn=>fn(context)};
