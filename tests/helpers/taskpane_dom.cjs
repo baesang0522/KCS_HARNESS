@@ -30,6 +30,12 @@ class Element {
     getAttribute(name) { return this.attrs[name] ?? null; }
     setAttribute(name, value) { this.attrs[name] = value; }
     appendChild(child) { return this.insertBefore(child, null); }
+    remove() {
+        if (!this.parentNode) return;
+        const siblings = this.parentNode.children;
+        siblings.splice(siblings.indexOf(this), 1);
+        this.parentNode = null;
+    }
     insertBefore(child, next) {
         if (child.parentNode) child.parentNode.children.splice(child.parentNode.children.indexOf(child), 1);
         const index = next ? this.children.indexOf(next) : this.children.length;
