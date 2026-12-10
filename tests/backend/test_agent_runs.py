@@ -94,8 +94,8 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(bound.status_code,200,bound.text)
         return jid
 
-    def write_step(self):
-        return self.advance('update_matching_rows',dict(condition_column_id='name',operator='equals',value='AA',destination_column_id='flag',assigned_value='Y'))
+    def write_step(self, receipt=None):
+        return self.advance('update_matching_rows',dict(condition_column_id='name',operator='equals',value='AA',destination_column_id='flag',assigned_value='Y'),receipt)
 
     def test_no_change_stops_eleven_repeated_conditional_updates(self):
         for condition in ('AA', 'missing'):
@@ -232,6 +232,100 @@ class AgentTests(unittest.TestCase):
                     self.assertIsNone(followup['step'])
                     self.assertEqual(set(self.app.state.operation_jobs), jobs)
                     self.assertEqual(followup['observation']['status'], 'NO_CHANGE')
+
+    def test_no_change_repeat_uses_inherited_filter_comparison_semantics(self):
+        for operator, first_value, next_value, expected in (
+            ('blank', '', '빈칸', 'PAUSED'),
+            ('not_blank', '', '-', 'PAUSED'),
+            ('gt', '100', '100.0', 'PAUSED'),
+            ('gt', '100', '100', 'PAUSED'),
+            ('lt', '-0', '+0.00', 'PAUSED'),
+            ('lte', '1e-400', '10e-401', 'PAUSED'),
+            ('gt', '100', '101', 'WAITING_USER'),
+            ('gt', '0', '1e-400', 'WAITING_USER'),
+            ('equals', '100', '100.0', 'WAITING_USER'),
+        ):
+            for grouped in (False, True):
+                with self.subTest(operator=operator, first=first_value, next=next_value, grouped=grouped):
+                    before = dict(column_id='flag', operator=operator, value=first_value)
+                    after = {**before, 'value': next_value}
+                    if grouped:
+                        other = dict(column_id='name', operator='equals', value='AA')
+                        before = dict(operator='all', conditions=[dict(operator='any', conditions=[before, other])])
+                        after = dict(operator='all', conditions=[dict(operator='any', conditions=[after, other])])
+                    self.workspace.update(row_start=1, row_count=3, row_filter=before)
+                    self.start('현재 범위에서 상호가 AA인 행의 판정을 Y로 바꿔줘')
+                    first = self.write_step()
+                    jid = self.create_job(first)
+                    response = self.client.post(f'/operation-jobs/{jid}/status', params={'conversation_id': self.cid},
+                                                json={'status': 'NO_CHANGE'})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    jobs = set(self.app.state.operation_jobs)
+
+                    scope_args = {'predicate': after} if grouped else after
+                    scope = self.advance('change_scope', {'mode': 'replace', **scope_args}, self.receipt(first))
+                    self.assertEqual(scope['status'], 'WAITING_EXCEL')
+                    self.assertEqual(scope['step']['action']['request']['condition'], after)
+                    self.workspace['row_filter'] = after
+                    next_step = self.write_step(self.receipt(scope))
+                    self.assertEqual(next_step['workspace']['row_filter'], after)
+                    self.assertEqual(next_step['status'], expected)
+                    if expected == 'PAUSED':
+                        self.assertIsNone(next_step['step'])
+                        self.assertIn('같은 행동이 반복되어', next_step['answer'])
+                        self.assertEqual(set(self.app.state.operation_jobs), jobs)
+                    else:
+                        second_id = self.create_job(next_step)
+                        self.assertEqual(set(self.app.state.operation_jobs) - jobs, {second_id})
+                        self.assertEqual(self.app.state.operation_jobs[second_id].source.row_filter.model_dump(), after)
+
+    def test_no_change_repeat_uses_comparison_semantics_in_combined_scope(self):
+        before_base = dict(column_id='flag', operator='gt', value='100')
+        before_step = dict(column_id='name', operator='not_blank', value='')
+        after_base = {**before_base, 'value': '100.0'}
+        after_step = {**before_step, 'value': '-'}
+        for mode, expected in (('intersect', 'PAUSED'), ('exclude', 'WAITING_USER')):
+            with self.subTest(mode=mode):
+                self.workspace.update(row_start=1, row_count=3, row_filter=dict(
+                    base=before_base, steps=[dict(mode='intersect', condition=before_step)]))
+                self.start('현재 범위에서 상호가 AA인 행의 판정을 Y로 바꿔줘')
+                first = self.write_step()
+                jid = self.create_job(first)
+                response = self.client.post(f'/operation-jobs/{jid}/status', params={'conversation_id': self.cid},
+                                            json={'status': 'NO_CHANGE'})
+                self.assertEqual(response.status_code, 200, response.text)
+                jobs = set(self.app.state.operation_jobs)
+
+                clear = self.advance('change_scope', {'mode': 'clear'}, self.receipt(first))
+                self.assertEqual(clear['status'], 'WAITING_EXCEL')
+                self.workspace['row_filter'] = None
+                replace = self.advance('change_scope', {'mode': 'replace', **after_base}, self.receipt(clear))
+                self.assertEqual(replace['status'], 'WAITING_EXCEL')
+                self.workspace['row_filter'] = after_base
+                combine = self.advance('change_scope', {'mode': mode, **after_step}, self.receipt(replace))
+                self.assertEqual(combine['status'], 'WAITING_EXCEL')
+                self.workspace['row_filter'] = dict(
+                    base=after_base, steps=[dict(mode=mode, condition=after_step)], base_ids=None)
+
+                next_step = self.write_step(self.receipt(combine))
+                self.assertEqual(next_step['workspace']['row_filter'], self.workspace['row_filter'])
+                self.assertEqual(next_step['status'], expected)
+                if expected == 'PAUSED':
+                    self.assertIsNone(next_step['step'])
+                    self.assertEqual(set(self.app.state.operation_jobs), jobs)
+                else:
+                    second_id = self.create_job(next_step)
+                    self.assertEqual(set(self.app.state.operation_jobs) - jobs, {second_id})
+
+    def test_advance_rejects_invalid_numeric_inherited_filter_before_preparing_job(self):
+        self.start()
+        workspace = {**self.workspace, 'row_filter': dict(column_id='flag', operator='gt', value='1e999')}
+        jobs = set(self.app.state.operation_jobs)
+        calls = len(self.calls)
+        response = self.client.post(self.base+'/advance', json=dict(request_id=str(uuid4()), workspace=workspace))
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(len(self.calls), calls)
+        self.assertEqual(set(self.app.state.operation_jobs), jobs)
 
     def test_console_logs_link_tools_to_excel_receipts(self):
         with patch("builtins.print") as output:
