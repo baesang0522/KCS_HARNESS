@@ -3,6 +3,7 @@
     var headers = {supplier: ['그룹명', '회사명', '근거 페이지'],
         item: ['그룹', 'HS', '규격', '조건', '근거 페이지'], other: ['그룹', '내용', '근거 페이지']};
     var legacySupplierHeaders = ['그룹', '구분', '회사명', '근거 페이지'];
+    var kindNames = {supplier: '거래처', item: '품목', other: '기타 조건'};
     function key(cid, did) { return 'kcs.pdf-review.' + cid + '.' + did; }
     function canonical(rows) {
         var suppliers = [], other = [];
@@ -57,35 +58,66 @@
         });
     }
     function requireExcel() { window.workspaceSheet.requireExcel('1.9'); }
-    async function metadata(context, cid, did) {
+    async function storedMetadata(context, cid, did) {
         var setting = context.workbook.settings.getItemOrNullObject(key(cid, did));
         setting.load('value'); await context.sync();
-        if (setting.isNullObject) return null;
-        var meta = setting.value, changed = false;
+        return setting.isNullObject ? null : setting.value;
+    }
+    async function bindLegacyColumns(context, entry, table) {
+        var header = table.getHeaderRowRange();
+        header.load('values'); table.columns.load('items/id,items/index'); await context.sync();
+        var names = header.values[0], legacy = entry.kind === 'supplier' && names.length === legacySupplierHeaders.length;
+        var expected = legacy ? legacySupplierHeaders : headers[entry.kind];
+        var indexes = expected.map(function (name) { return names.indexOf(name); });
+        var missing = indexes.map(function (index, role) { return index < 0 ? role : -1; }).filter(function (role) { return role >= 0; });
+        var unused = names.map(function (_, index) { return index; }).filter(function (index) { return !indexes.includes(index); });
+        // 예전 시트에는 열 ID가 없다. 남은 역할과 열이 하나씩일 때만 이름 변경을 복원한다.
+        if (missing.length === 1 && unused.length === 1) indexes[missing[0]] = unused[0];
+        if (indexes.some(function (index) { return index < 0; })) throw new Error('이전 검토 시트의 열 연결을 확인할 수 없어요. 열 이름을 한 번만 원래대로 복원하고 다시 반영해 주세요. 이후에는 이름을 바꿀 수 있어요.');
+        entry.column_ids = indexes.map(function (index) { return String(table.columns.items.find(function (column) { return column.index === index; }).id); });
+        entry.legacy = legacy;
+    }
+    async function metadata(context, cid, did) {
+        var meta = await storedMetadata(context, cid, did), changed = false;
+        if (!meta) return null;
         for (var entry of meta.entries) {
             if (entry.column_ids) continue;
             var table = context.workbook.worksheets.getItem(entry.worksheet_id).tables.getItem(entry.table_id);
-            var header = table.getHeaderRowRange();
-            header.load('values'); table.columns.load('items/id,items/index'); await context.sync();
-            var names = header.values[0], legacy = entry.kind === 'supplier' && names.length === legacySupplierHeaders.length;
-            var expected = legacy ? legacySupplierHeaders : headers[entry.kind];
-            var indexes = expected.map(function (name) { return names.indexOf(name); });
-            var missing = indexes.map(function (index, role) { return index < 0 ? role : -1; }).filter(function (role) { return role >= 0; });
-            var unused = names.map(function (_, index) { return index; }).filter(function (index) { return !indexes.includes(index); });
-            // 예전 시트에는 열 ID가 없다. 남은 역할과 열이 하나씩일 때만 이름 변경을 복원한다.
-            if (missing.length === 1 && unused.length === 1) indexes[missing[0]] = unused[0];
-            if (indexes.some(function (index) { return index < 0; })) throw new Error('이전 검토 시트의 열 연결을 확인할 수 없어요. 열 이름을 한 번만 원래대로 복원하고 다시 반영해 주세요. 이후에는 이름을 바꿀 수 있어요.');
-            entry.column_ids = indexes.map(function (index) { return String(table.columns.items.find(function (column) { return column.index === index; }).id); });
-            entry.legacy = legacy; changed = true;
+            await bindLegacyColumns(context, entry, table); changed = true;
         }
         if (changed) { context.workbook.settings.add(key(cid, did), meta); await context.sync(); }
         return meta;
     }
+    async function reviewLink(context, entry) {
+        var sheet = context.workbook.worksheets.getItemOrNullObject(entry.worksheet_id);
+        var table = context.workbook.tables.getItemOrNullObject(entry.table_id);
+        sheet.load('id,name'); table.load('id'); await context.sync();
+        if ((!sheet.isNullObject && sheet.id !== entry.worksheet_id) || (!table.isNullObject && String(table.id) !== entry.table_id)) {
+            return {error: '저장된 ID와 다른 시트나 표가 조회됐어요. 통합문서에서 원래 시트와 표를 복원한 뒤 다시 시도해 주세요.'};
+        }
+        if (table.isNullObject) {
+            if (sheet.isNullObject) return {missing: true};
+            return {error: '‘' + sheet.name + '’ 시트는 남아 있지만 연결된 표를 찾을 수 없어요. 셀의 수정값을 보존하려면 표 삭제나 범위 변환을 되돌리거나, 원래 표가 있는 통합문서 버전을 복원한 뒤 다시 시도해 주세요.'};
+        }
+        table.worksheet.load('id'); await context.sync();
+        if (table.worksheet.id !== entry.worksheet_id || sheet.isNullObject) {
+            return {error: '연결된 표가 다른 시트에 있어요. 원래 시트와 표가 함께 있는 통합문서 버전을 복원한 뒤 다시 시도해 주세요.'};
+        }
+        return {table: table};
+    }
+    function ambiguousLinks(entries) {
+        return ['kind', 'worksheet_id', 'table_id'].some(function (field) {
+            return new Set(entries.map(function (entry) { return entry[field]; })).size !== entries.length;
+        });
+    }
     async function isReady(cid, did, rows) {
         requireExcel();
         return Excel.run(async function (context) {
-            var meta = await metadata(context, cid, did);
-            if (!meta || !meta.entries.length) return false;
+            var meta = await storedMetadata(context, cid, did);
+            if (!meta || !meta.entries.length || meta.pending_repair || ambiguousLinks(meta.entries)) return false;
+            for (var entry of meta.entries) {
+                if (!(await reviewLink(context, entry)).table) return false;
+            }
             return rows.every(function (row) { return meta.entries.some(function (entry) { return entry.kind === row.target.kind; }); });
         });
     }
@@ -106,17 +138,49 @@
     async function ensure(cid, did, filename, rows) {
         requireExcel();
         return Excel.run(async function (context) {
-            var saved = await metadata(context, cid, did), meta = saved || {entries: [], baseline: rows, original_rows: rows};
+            var saved = await storedMetadata(context, cid, did), meta = saved || {entries: [], baseline: rows, original_rows: rows};
             if (saved && canonical(meta.baseline) !== canonical(rows)) throw new Error('기존 검토 시트와 저장된 조건이 달라요. 시트의 수정 내용부터 확인하세요.');
+            if (ambiguousLinks(meta.entries)) throw new Error('검토 종류나 시트·표 ID가 중복되어 원래 연결을 확인할 수 없어요. 연결이 정상인 통합문서 버전을 사용해 주세요.');
+            if (meta.pending_repair) {
+                var pending = meta.pending_repair, unfinished = context.workbook.worksheets.getItemOrNullObject(pending.name);
+                unfinished.load('isNullObject'); await context.sync();
+                if (!unfinished.isNullObject) throw new Error(kindNames[pending.kind] + ' 검토 시트 복구 연결이 미완료예요. ‘' + pending.name + '’ 시트의 값을 확인하고 필요한 값을 별도로 보관한 뒤, 이 복구 중 생성된 시트임을 확인할 수 있으면 해당 시트를 제거하고 다시 시도해 주세요.');
+                delete meta.pending_repair;
+                context.workbook.settings.add(key(cid, did), meta); await context.sync();
+            }
             var kinds = Array.from(new Set(rows.map(function (row) { return row.target.kind; })));
+            var missing = new Map(), upgraded = false, restored = [];
+            for (var [index, entry] of meta.entries.entries()) {
+                try {
+                    var link = await reviewLink(context, entry);
+                    if (link.error) throw new Error(link.error);
+                    if (link.missing) { missing.set(entry.kind, index); continue; }
+                    if (!entry.column_ids) {
+                        await bindLegacyColumns(context, entry, link.table); upgraded = true;
+                    } else {
+                        link.table.columns.load('items/id,items/index'); await context.sync();
+                        columnOrder(link.table, entry);
+                    }
+                } catch (error) {
+                    throw new Error(kindNames[entry.kind] + ' 검토 연결을 확인하지 못했어요. ' + error.message);
+                }
+            }
+            missing.forEach(function (_, kind) { if (!kinds.includes(kind)) kinds.push(kind); });
             if (!kinds.length && !meta.entries.length) kinds.push('other');
+            if (upgraded) { context.workbook.settings.add(key(cid, did), meta); await context.sync(); }
             for (var kind of kinds) {
-                if (meta.entries.some(function (entry) { return entry.kind === kind; })) continue;
+                var replacement = missing.has(kind);
+                if (!replacement && meta.entries.some(function (entry) { return entry.kind === kind; })) continue;
                 var name = await availableSheetName(context, filename, kind);
-                var sheet = context.workbook.worksheets.add(name);
-                var data = rows.filter(function (row) { return row.target.kind === kind; }).map(values);
+                var data = meta.baseline.filter(function (row) { return row.target.kind === kind; }).map(values);
                 if (!data.length) data = [headers[kind].map(function () { return ''; })];
                 try {
+                    if (replacement) {
+                        // Office 쓰기와 연결 저장 사이에 실패해도 같은 시트를 다시 만들지 않는다.
+                        meta.pending_repair = {kind: kind, name: name};
+                        context.workbook.settings.add(key(cid, did), meta); await context.sync();
+                    }
+                    var sheet = context.workbook.worksheets.add(name);
                     sheet.getRange('A1').numberFormat = [['@']];
                     sheet.getRange('A1').values = [["'" + filename]];
                     sheet.getRange('A2').values = [['표 안에서 수정·추가·행 삭제 후 추가 기능의 수정 내용 반영을 누르세요.']];
@@ -129,18 +193,22 @@
                     sheet.getRange(kind === 'item' ? 'D:D' : 'B:B').format.columnWidth = 280;
                     sheet.freezePanes.freezeRows(4);
                     await context.sync();
-                    meta.entries.push({kind: kind, worksheet_id: sheet.id, table_id: String(table.id),
-                        column_ids: table.columns.items.slice().sort(function (a, b) { return a.index - b.index; }).map(function (column) { return String(column.id); }), legacy: false});
+                    var created = {kind: kind, worksheet_id: sheet.id, table_id: String(table.id),
+                        column_ids: table.columns.items.slice().sort(function (a, b) { return a.index - b.index; }).map(function (column) { return String(column.id); }), legacy: false};
+                    if (replacement) meta.entries[missing.get(kind)] = created;
+                    else meta.entries.push(created);
+                    delete meta.pending_repair;
                     context.workbook.settings.add(key(cid, did), meta); await context.sync();
+                    if (replacement) restored.push(kindNames[kind]);
                 } catch (error) {
-                    throw new Error('검토 시트 작성이 완료되지 않았어요. ‘' + name + '’ 시트가 남아 있을 수 있어요. ' + error.message);
+                    throw new Error(kindNames[kind] + ' 검토 시트 작성이 완료되지 않았어요. ‘' + name + '’ 시트가 남아 있을 수 있어요. Excel에서 시트와 연결 상태를 확인한 뒤 다시 시도해 주세요. ' + error.message);
                 }
             }
             if (meta.entries.length) {
                 context.workbook.worksheets.getItem(meta.entries[0].worksheet_id).activate();
                 await context.sync();
             }
-            return meta;
+            return Object.assign({restored: restored}, meta);
         });
     }
     async function read(cid, did) {
@@ -156,17 +224,19 @@
             return {rows: rows, baseline: meta.baseline};
         });
     }
-    async function tableSnapshot(context, entry) {
-        var table = context.workbook.worksheets.getItem(entry.worksheet_id).tables.getItem(entry.table_id);
-        var header = table.getHeaderRowRange(), count = table.rows.getCount();
-        header.load('values'); table.columns.load('items/id,items/index'); await context.sync();
-        var order = entry.column_ids.map(function (id) {
+    function columnOrder(table, entry) {
+        return entry.column_ids.map(function (id) {
             var column = table.columns.items.find(function (item) { return String(item.id) === id; });
             if (!column) throw new Error('검토 표에서 연결된 열이 삭제됐어요. 열 삭제를 되돌린 뒤 다시 반영해 주세요. 열 이름과 순서는 바꿀 수 있어요.');
             return column.index;
         });
+    }
+    async function tableSnapshot(context, entry) {
+        var table = context.workbook.worksheets.getItem(entry.worksheet_id).tables.getItem(entry.table_id);
+        var header = table.getHeaderRowRange(), count = table.rows.getCount();
+        header.load('values'); table.columns.load('items/id,items/index'); await context.sync();
         var snapshot = {worksheet_id: entry.worksheet_id, table_id: entry.table_id, kind: entry.kind, legacy: !!entry.legacy,
-            column_order: order, headers: header.values[0], values: []};
+            column_order: columnOrder(table, entry), headers: header.values[0], values: []};
         if (!count.value) return snapshot;
         var body = table.getDataBodyRange();
         body.load('rowIndex,columnIndex,rowCount,columnCount'); await context.sync();
@@ -225,15 +295,15 @@
     async function sheetContext(cid, did) {
         requireExcel();
         return Excel.run(async function (context) {
-            var meta = await metadata(context, cid, did);
+            var meta = await storedMetadata(context, cid, did);
             if (!meta) return [];
             var entries = meta.entries.map(function (entry) {
                 var sheet = context.workbook.worksheets.getItemOrNullObject(entry.worksheet_id);
-                sheet.load('name'); return {kind: entry.kind, sheet: sheet};
+                sheet.load('id,name'); return {entry: entry, sheet: sheet};
             });
             await context.sync();
-            return entries.filter(function (entry) { return !entry.sheet.isNullObject; }).map(function (entry) {
-                return {document_id: did, kind: entry.kind, sheet_name: entry.sheet.name};
+            return entries.filter(function (link) { return !link.sheet.isNullObject && link.sheet.id === link.entry.worksheet_id; }).map(function (link) {
+                return {document_id: did, kind: link.entry.kind, sheet_name: link.sheet.name};
             });
         });
     }

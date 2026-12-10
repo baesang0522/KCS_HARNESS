@@ -11,6 +11,7 @@ async function setup(useTaskpane = false) {
     h.api={newRequestId:()=>String(++serial).padStart(12,'0'),requestJson:async(url,opts={})=>{
         h.calls.push({url,opts});
         if(url==='/conversations')return {conversation_id:'conversation'};
+        if(url==='/chat'&&h.chatReply)return h.chatReply;
         if(url.endsWith('/documents'))return {documents:[...docs.values()]};
         if(url.includes('/documents/')&&opts.method==='POST'){
             const did=url.split('/documents/')[1].split('?')[0],doc={document_id:did,filename:opts.body.name,page_count:1,unreadable_pages:[]};
@@ -323,4 +324,54 @@ test('renaming specification header on an existing item sheet still previews and
  assert.match(h.chatText(),/PDF 1개의 수정 내용/);assert.equal(h.calls.filter(c=>c.url.includes('/reviews/')).length,0);
  await h.messages.command('적용');assert.equal(h.state.reviews[did][0].target.specification,'EDITED-MODEL');
  assert.match(h.node('documents-status').textContent,/PDF 1개의 수정 내용을 반영했어요/);
+});
+
+test('retry repairs a missing legacy review sheet, keeps the edited model and allows reflection',async()=>{
+ const h=await setup(true);await h.upload('품목.pdf');const [doc]=h.documents.items(),did=doc.document_id;
+ const rows=[item,supplier],key='kcs.pdf-review.conversation.'+did,review=h.window.investigationSheet;
+ h.state.reviews[did]=rows;h.excel.settings.delete(key);h.excel.sheets.length=0;
+ await review.ensure('conversation',did,doc.filename,rows);
+ const [model,missing]=h.excel.sheets,modelEntry=structuredClone(h.excel.settings.get(key).entries[0]);
+ model.cells[4][2]='EDITED-MODEL';missing.cells[4][1]='저장하지 않은 회사';
+ delete h.excel.settings.get(key).entries[1].column_ids;
+ h.excel.sheets.pop();
+ const unrelated=h.excel.addSheet(missing.name,[['별도 자료']]);
+ assert.equal(await review.isReady('conversation',did,rows),false);
+ h.chatReply={answer:'검토 시트를 확인할게.',ui_action:{type:'document_action',action:'extract',document_id:did}};
+ h.node('message').value=doc.filename+' 추출 재시도';
+ assert.equal(await h.chat.sendMessage(),true);
+ assert.equal(h.investigation.info(did).ready,true);
+ assert.match(h.node('documents-status').textContent,/저장된.*복구.*저장하지 않은/);
+ assert.deepEqual(JSON.parse(h.calls.find(c=>c.url==='/chat').opts.body).review_sheets,
+  [{document_id:did,kind:'item',sheet_name:model.name}]);
+ assert.equal(await h.investigation.extract(did,doc.filename),true);
+ assert.equal(h.calls.filter(c=>c.url.includes('/extractions/')).length,1);
+ assert.equal(h.excel.sheets.length,3);
+ assert.deepEqual(h.excel.settings.get(key).entries[0],modelEntry);
+ assert.equal(model.cells[4][2],'EDITED-MODEL');assert.deepEqual(unrelated.cells,[['별도 자료']]);
+ assert.equal(h.excel.sheets[2].cells[4][1],supplier.target.company_name);
+ await h.node('documents-apply').emit('click');assert.match(h.chatText(),/EDITED-MODEL/);
+ assert.equal(h.calls.filter(c=>c.url.includes('/reviews/')).length,0);
+ await h.messages.command('적용');
+ assert.deepEqual(h.state.reviews[did],[{...item,target:{...item.target,specification:'EDITED-MODEL'}},supplier]);
+ await h.investigation.ensureSynced();assert.equal(h.chat.isBusy(),false);
+});
+
+test('retry reports the PDF and preserves a sheet when the linked table is gone',async()=>{
+ const h=await setup(true);await h.upload('품목.pdf','거래처.pdf');const [doc,other]=h.documents.items();
+ const [sheet]=h.excel.sheets,table=sheet.tables.items.pop();
+ sheet.cells[4][2]='아직 저장하지 않은 모델';
+ const replacement=sheet.tables.add(sheet.getRange('A4:E5'));replacement.name=table.name='동일한 이름';
+ const key='kcs.pdf-review.conversation.'+doc.document_id,before=structuredClone(h.excel.settings.get(key)),writes=h.excel.writes.length;
+ assert.equal(await h.investigation.extract(doc.document_id,doc.filename),false);
+ assert.equal(h.investigation.info(doc.document_id).ready,false);
+ assert.equal(h.chat.isBusy(),false);assert.equal(h.node('documents-panel').hidden,false);
+ assert.match(h.node('documents-status').textContent,/품목\.pdf.*품목.*표.*되돌/);
+ assert.doesNotMatch(h.node('documents-status').textContent,/만들었어요|복구했어요/);
+ await h.node('documents-apply').emit('click');
+ assert.match(h.node('documents-list').children[0].textContent,/품목\.pdf.*미완료.*되돌/);
+ await h.messages.command('적용');
+ assert.deepEqual(h.calls.filter(c=>c.url.includes('/reviews/')).map(c=>c.url.split('/reviews/')[1]),[other.document_id]);
+ assert.deepEqual(h.excel.settings.get(key),before);assert.equal(h.excel.writes.length,writes);
+ assert.equal(sheet.cells[4][2],'아직 저장하지 않은 모델');
 });

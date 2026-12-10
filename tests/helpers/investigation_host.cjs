@@ -39,7 +39,8 @@ function createInvestigationHost() {
             protection:{protect(){sheet.protected=true;}},isNullObject:false};
         sheet.tables={items:[],getItem(id){const t=this.items.find(t=>t.id===id);if(!t)throw new Error('table not found');return t;},
             add(area){
-                const table={id:'table-'+ ++next,start:area.rowIndex,left:area.columnIndex,count:area.rowCount-1,load(){},
+                const table={id:'table-'+ ++next,isNullObject:false,start:area.rowIndex,left:area.columnIndex,count:area.rowCount-1,load(){},
+                    get worksheet(){return sheets.find(s=>s.tables.items.includes(table));},
                     getDataBodyRange:()=>range(sheet,table.start+1,table.left,table.count,table.columns.items.length),
                     getHeaderRowRange:()=>range(sheet,table.start,table.left,1,table.columns.items.length),
                     getRange:()=>range(sheet,table.start,table.left,table.count+1,table.columns.items.length)};
@@ -59,6 +60,7 @@ function createInvestigationHost() {
         sheets.push(sheet);return sheet;
     }
     const context={sync:async()=>{host.syncs++;if(host.beforeSync)await host.beforeSync(host);},workbook:{
+        tables:{getItemOrNullObject(id){return sheets.flatMap(s=>s.tables.items).find(t=>t.id===id||t.name===id)||{isNullObject:true,load(){}};}},
         worksheets:{add:addSheet,getItem(id){const s=sheets.find(s=>s.id===id||s.name.toLowerCase()===id.toLowerCase());if(!s)throw new Error('sheet not found');return s;},
             getItemOrNullObject(id){return sheets.find(s=>s.id===id||s.name.toLowerCase()===id.toLowerCase())||{isNullObject:true,load(){}};}},
         settings:{add:(key,value)=>settings.set(key,structuredClone(value)),getItemOrNullObject:key=>({value:settings.get(key),isNullObject:!settings.has(key),load(){}})} }};

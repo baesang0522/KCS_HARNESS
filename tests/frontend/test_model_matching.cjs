@@ -10,10 +10,13 @@ async function setup(values=['SA516-70','MODEL: UNKNOWN','SA516-70','SM490A / SA
  h.window.sourceColumns={list:async()=>[]};h.window.createSimilarityController=()=>({reset(){},busy(){}});
  const api={newRequestId:()=> 'job',requestJson:async(url,options)=>{
   const body=JSON.parse(options.body);requests.push({url,body});
-  if(url==='/operation-jobs')return job={source:body,model_references:[{model:'SA516-70',category:'열처리 강종'}]};
+  if(url==='/operation-jobs')return job={source:body,model_references:h.modelReferences?.()??[{model:'SA516-70',category:'열처리 강종'}]};
   if(url.includes('/preview')){
    if(h.cancelOnPreview){controller.cancelPending();throw new DOMException('중지','AbortError');}
-   const rows=body.rows.map(r=>({...r,values:r.values[0]==='SA516-70'?['SA516-70','열처리 강종']:r.values[0]==='SM490A / SA516-70'?['SA516-70','열처리 강종']:['','']}));
+   const rows=body.rows.map(r=>{
+    const reference=job.model_references.find(ref=>r.values[0].split(' / ').includes(ref.model));
+    return {...r,values:reference?[reference.model,reference.category]:['','']};
+   });
    return {headers:['모델명','모델명 종류'],changed_count:rows.filter(r=>r.values[0]).length,rows};
   }
   return job;
@@ -21,7 +24,7 @@ async function setup(values=['SA516-70','MODEL: UNKNOWN','SA516-70','SM490A / SA
  ['workspace/workspace_sheet.js','workspace/table_reader.js','operations/operations_sheet.js','operations/operations_ui.js','operations/operation_jobs.js','operations/operations.js','formula/workspace_formula.js','workspace/workspace_ui.js','workspace/result_dependencies.js','workspace/workspace_actions.js','workspace/workspace.js'].forEach(h.load);
  h.captureWorkspaceActions();
  controller=h.window.createWorkspaceController({messages:h.messages,api,getConversationId:()=> 'conversation',isBusy:()=>busy,
-  setBusy:v=>{busy=v;controller?.setBusy(v);},complete:message=>completed.push(message),enterConversation(){},beforeApply:async()=>{if(h.unsavedPDF)throw Error('검토 시트에 반영하지 않은 수정');}});
+  setBusy:v=>{busy=v;controller?.setBusy(v);},complete:message=>completed.push(message),enterConversation(){},beforeApply:async()=>{if(h.unsavedPDF)throw Error('검토 시트에 반영하지 않은 수정');await h.beforeApply?.();}});
  await h.workspaceActions.restore();
  async function preview(output){await controller.configure({kind:'extract',column_ids:[f.work.columns[0].column_id],extraction_mode:'pdf',output});await controller.previewOperation();}
  return {...f,h,host,controller,requests,completed,preview,get stored(){return stored;}};
@@ -40,6 +43,40 @@ test('PDF preview shows both data columns and writes the paired classifications 
  assert.deepEqual(f.sheet.cells.slice(1).map(r=>[r[1],r[4]]),before.slice(1).map(r=>r.slice(1)));
  assert.equal(f.stored.result_dependencies.length,1);
  assert.equal(f.requests.filter(r=>r.body.status==='APPLIED').at(-1).body.result_column_ids.length,2);
+});
+
+test('confirmed model edits are used in PDF model extraction after a sibling review sheet is restored',async()=>{
+ const f=await setup(['UPDATED-70','OLD-70'],'reference'),{h,host}=f,did='pdf';
+ const item={target:{kind:'item',group:'열처리 강종',hs_codes:[],specification:'OLD-70',requirements:''},source_pages:[1]};
+ const other={target:{kind:'other',group:'기타',description:'저장된 조건'},source_pages:[2]};
+ const state={revision:1,reviews:{[did]:[item,other]},document_notes:{[did]:[]},conditions:[{source_document_id:did,status:'candidate'}]};
+ const api={requestJson:async(url,opts)=>{
+  if(url.endsWith('/reviews/'+did)){
+   const data=JSON.parse(opts.body);
+   assert.equal(data.revision,state.revision);assert.deepEqual(data.expected_rows,[item,other]);
+   state.reviews[did]=data.rows;state.conditions[0].status='confirmed';state.revision++;
+  }else assert.match(url,/\/investigation$/);
+  return structuredClone(state);
+ }};
+ host.load('documents/review_sheet.js');h.load('documents/investigation.js');
+ const review=host.window.investigationSheet,cid='conversation',filename='모델명.pdf';
+ let busy=false;
+ const investigation=h.window.createInvestigationController({api,sheet:review,messages:h.messages,
+  isBusy:()=>busy,setBusy:v=>{busy=v;},getWorkspace:()=>null,beginRequest:()=>({controller:new AbortController()}),
+  checkRequest(){},endRequest(){}});
+ await review.ensure(cid,did,filename,state.reviews[did]);await investigation.load(cid);
+ host.sheets[1].cells[4][2]='UPDATED-70';host.sheets.pop();
+ await assert.rejects(investigation.ensureSynced(),/sheet not found/);
+ assert.equal(await investigation.extract(did,filename),true);
+ await assert.rejects(investigation.ensureSynced(),/반영하지 않은 수정/);
+ await investigation.previewApply([did]);assert.match(h.chatText(),/UPDATED-70/);
+ await h.messages.command('적용');
+ h.beforeApply=investigation.ensureSynced;
+ h.modelReferences=()=>state.reviews[did].filter(r=>r.target.kind==='item')
+  .map(r=>({model:r.target.specification,category:r.target.group}));
+ await investigation.ensureSynced();await f.preview();await h.messages.command('적용');
+ assert.deepEqual(f.sheet.cells.slice(1).map(r=>r.slice(2,4)),[['UPDATED-70','열처리 강종'],['','']]);
+ assert(f.requests.some(r=>r.body.status==='APPLIED'));assert.equal(busy,false);
 });
 test('scope, custom placement and cancel reuse existing preview flow',async()=>{
  const f=await setup();await f.controller.changeScope({mode:'replace',condition:{column_id:f.work.columns[0].column_id,operator:'equals',value:'SA516-70'}});

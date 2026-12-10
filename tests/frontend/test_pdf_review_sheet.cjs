@@ -190,3 +190,39 @@ test('old ambiguous renamed columns are not guessed and can bind after original 
  sheet.cells[3]=['그룹명','회사명','근거 페이지'];assert.deepEqual(plain((await h.review.read('c','d')).rows),[row()]);
  sheet.cells[3]=['다른이름1','다른이름2','페이지'];assert.deepEqual(plain((await h.review.read('c','d')).rows),[row()]);
 });
+
+test('a linked table found on a different sheet blocks recovery without changing workbook settings',async()=>{
+ const h=setup(),rows=[row()];await h.review.ensure('c','d','해외.pdf',rows);
+ const key='kcs.pdf-review.c.d',before=structuredClone(h.settings.get(key)),[original]=h.sheets;
+ const unrelated=h.addSheet('다른 시트',[['보존']]);unrelated.tables.items.push(original.tables.items.pop());h.sheets.shift();
+ const count=h.writes.length;
+ assert.equal(await h.review.isReady('c','d',rows),false);
+ await assert.rejects(h.review.ensure('c','d','해외.pdf',rows),/다른 시트/);
+ assert.deepEqual(h.settings.get(key),before);assert.equal(h.writes.length,count);
+ assert.equal(h.sheets.length,1);
+});
+
+test('an interrupted repair preserves its partial sheet and never creates a duplicate on retry',async()=>{
+ const h=setup(),rows=[row()];await h.review.ensure('c','d','해외.pdf',rows);
+ h.sheets.pop();
+ h.beforeSync=()=>{if(h.sheets.length)throw Error('복구 쓰기 확인 실패');};
+ await assert.rejects(h.review.ensure('c','d','해외.pdf',rows),/복구 쓰기 확인 실패/);
+ h.beforeSync=null;const [partial]=h.sheets,writes=h.writes.length;
+ assert.equal(await h.review.isReady('c','d',rows),false);
+ await assert.rejects(h.review.ensure('c','d','해외.pdf',rows),/복구 연결이 미완료/);
+ assert.deepEqual(h.sheets,[partial]);assert.equal(h.writes.length,writes);
+ h.sheets.pop();await h.review.ensure('c','d','해외.pdf',rows);
+ assert.equal(await h.review.isReady('c','d',rows),true);
+ assert.equal(h.sheets.length,1);
+});
+
+test('retry restores an empty review sheet and rejects duplicate links without writes',async()=>{
+ const h=setup();await h.review.ensure('c','d','해외.pdf',[]);
+ h.sheets.pop();await h.review.ensure('c','d','해외.pdf',[]);
+ assert.equal(h.sheets.length,1);assert.deepEqual(plain((await h.review.read('c','d')).rows),[]);
+ const meta=h.settings.get('kcs.pdf-review.c.d'),writes=h.writes.length;
+ meta.entries.push({...meta.entries[0]});
+ assert.equal(await h.review.isReady('c','d',[]),false);
+ await assert.rejects(h.review.ensure('c','d','해외.pdf',[]),/중복/);
+ assert.equal(h.writes.length,writes);
+});
