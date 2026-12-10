@@ -39,6 +39,49 @@ test('unconfirmed regular operation does not replace last successful result',asy
     assert(events.includes('UNKNOWN'));assert(!events.includes('register'));
 });
 
+test('conditional no-change completes once without an approval or cell write', async t => {
+    const empty = {rows: [], message: /행이 없어/, events: ['create', 'NO_CHANGE']};
+    const unchanged = {rows: [{excel_row: 2, values: ['AA'], destination: 'Y'}],
+        message: /적용 조건에 따른 변경이 없어/, events: ['create', 'calculate', 'NO_CHANGE']};
+    for (const [name, scenario] of Object.entries({empty, unchanged})) {
+        await t.test(name, async () => {
+            const events = [], completions = [];
+            let handlers;
+            const operation = {kind: 'set', column_ids: ['name'], destination_column_id: 'flag', assigned_value: 'Y',
+                condition: {column_id: 'name', operator: 'equals', value: 'AA'}, condition_scope: 'current'};
+            const ui = new Proxy({bind: value => { handlers = value; }, operation: () => operation,
+                destination: () => 'flag', preview: () => events.push('show approval')},
+                {get: (object, key) => object[key] || (() => {})});
+            const window = {createOperationsUI: () => ui, operationsSheet: {
+                read: async () => ({rows: scenario.rows}), write: async () => events.push('write')
+            }};
+            vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../src/static/excel/operations/operations.js'), 'utf8'),
+                {window, console, AbortController});
+            const controller = window.createOperations({api: {}, isBusy: () => false, setBusy() {}, status() {},
+                refresh: async () => false, complete: (message, outcome) => completions.push({message, outcome}),
+                jobs: {
+                    create: async () => { events.push('create'); return {source: {operation_job_id: 'job'}}; },
+                    preview: async () => {
+                        events.push('calculate');
+                        return {headers: ['지정값'], changed_count: 1, rows: [{excel_row: 2, values: ['Y']}]};
+                    },
+                    beginApply: async () => events.push('apply'),
+                    status: async (job, status) => events.push(status)
+                }});
+            controller.show({columns: []}, {row_start: 1, row_count: 1}, ['name'], true);
+            controller.configure(operation);
+            await handlers.preview();
+            await handlers.apply();
+
+            assert.deepEqual(events, scenario.events);
+            assert.equal(completions.length, 1);
+            assert.match(completions[0].message, scenario.message);
+            assert.equal(completions[0].outcome.status, 'SUCCEEDED');
+            assert.equal(completions[0].outcome.job_id, 'job');
+        });
+    }
+});
+
 test('server settings error is displayed once and prevents Excel reads or writes', async () => {
     const events = []; let handlers;
     const serverMessage = '찾을 문자열을 입력하세요.';
