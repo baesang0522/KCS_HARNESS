@@ -49,7 +49,11 @@
     }
     window.writeRecoverySheet = {digest: digest, capture: capture, observe: observe, readBlock: readBlock};
     window.createWriteRecovery = function (options) {
-        var panel = document.createElement("div"), pending = new Map(), generation = 0, attached = false;
+        var panel = document.createElement("div"), pending = new Map(), generation = 0, bubble = null;
+        function clearBubble() {
+            if (bubble) bubble.remove();
+            bubble = null;
+        }
         function path(kind, id, action, cid) { return "/write-recovery/" + kind + "/" + encodeURIComponent(id) + "/" + action +
             "?conversation_id=" + encodeURIComponent(cid || options.getConversationId()); }
         function request(kind, id, action, data, method, cid) {
@@ -68,10 +72,14 @@
                 var jobs = await options.api.requestJson("/write-recovery?conversation_id=" + encodeURIComponent(cid) + query);
                 if (version !== generation || cid !== options.getConversationId()) return;
                 jobs = jobs.filter(function (job) { return ["APPLYING", "UNKNOWN"].includes(job.status) || pending.has(job.job_id); });
-                panel.textContent = ""; panel.hidden = !jobs.length;
-                if (jobs.length && !attached) { options.messages.say("완료 여부를 확인할 쓰기가 있어. 기존 실행을 다시 쓰지 않고 현재 값을 대조할 수 있어.").appendChild(panel); attached = true; }
+                panel.textContent = "";
+                if (!jobs.length) { clearBubble(); return; }
+                if (!bubble) {
+                    bubble = options.messages.say("완료 여부를 확인할 쓰기가 있어. 기존 실행을 다시 쓰지 않고 현재 값을 대조할 수 있어.");
+                    bubble.appendChild(panel);
+                }
                 for (var job of jobs) render(job);
-            } catch (error) { if (version === generation) { panel.hidden = false; panel.textContent = "쓰기 기록 확인 실패 · " + error.message; options.messages.say(panel.textContent); } }
+            } catch (error) { if (version === generation) { panel.textContent = "쓰기 기록 확인 실패 · " + error.message; options.messages.say(panel.textContent); } }
         }
         function render(job) {
             var card = document.createElement("section"), label = document.createElement("p"), check = document.createElement("button"), status = document.createElement("p");
@@ -137,7 +145,7 @@
         }
         return {
             refresh: refresh,
-            reset: function () { generation++; pending.clear(); attached = false; panel = document.createElement("div"); panel.hidden = true; panel.textContent = ""; },
+            reset: function () { generation++; pending.clear(); clearBubble(); panel.textContent = ""; },
             completed: function (id) { pending.delete(id); },
             remember: function (id, restore) { pending.set(id, restore); },
             operation: async function (job, context, info, snapshot, outputs, values) {
