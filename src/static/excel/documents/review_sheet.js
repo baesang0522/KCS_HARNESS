@@ -125,25 +125,28 @@
             var meta = await storedMetadata(context, cid, did), upgraded = false;
             if (!meta || !meta.entries.length || ambiguousLinks(meta.entries)) return false;
             if (meta.pending_repair) {
-                var issue = onIssue && await pendingRepairIssue(context, meta.pending_repair);
-                if (issue) onIssue(issue);
+                var repairIssue = onIssue && await pendingRepairIssue(context, meta.pending_repair);
+                if (repairIssue) onIssue(repairIssue);
                 return false;
             }
+            var incomplete = false, issue;
             for (var entry of meta.entries) {
                 var link = await reviewLink(context, entry);
                 if (!link.table) {
-                    if (link.error && onIssue) onIssue(kindNames[entry.kind] + ' · ' + link.error);
-                    return false;
+                    incomplete = true;
+                    if (!issue && link.error) issue = kindNames[entry.kind] + ' · ' + link.error;
+                    continue;
                 }
                 try {
                     if (await validateColumns(context, link.table, entry)) upgraded = true;
                 } catch (error) {
-                    if (onIssue) onIssue(kindNames[entry.kind] + ' · ' + error.message);
-                    return false;
+                    incomplete = true;
+                    if (!issue) issue = kindNames[entry.kind] + ' · ' + error.message;
                 }
             }
             if (upgraded) { context.workbook.settings.add(key(cid, did), meta); await context.sync(); }
-            return rows.every(function (row) { return meta.entries.some(function (entry) { return entry.kind === row.target.kind; }); });
+            if (issue && onIssue) onIssue(issue);
+            return !incomplete && rows.every(function (row) { return meta.entries.some(function (entry) { return entry.kind === row.target.kind; }); });
         });
     }
     async function worksheetIds(context) {

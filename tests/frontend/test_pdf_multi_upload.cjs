@@ -418,6 +418,60 @@ test('loading a legacy other review binds its roles before headers are renamed a
  assert.deepEqual(h.state.reviews[doc.document_id],[{...other,target:{...other.target,description:'편집한 기타 조건'}}]);
 });
 
+test('reloading an incomplete PDF binds surviving legacy columns before retry and approval',async()=>{
+ const h=await setup(true);await h.upload('품목.pdf');
+ const [doc]=h.documents.items(),did=doc.document_id,key='kcs.pdf-review.conversation.'+did,rows=[item,other];
+ h.state.reviews[did]=rows;h.excel.settings.delete(key);h.excel.sheets.length=0;
+ await h.window.investigationSheet.ensure('conversation',did,doc.filename,rows);
+ const [,sheet]=h.excel.sheets,meta=h.excel.settings.get(key),entry=meta.entries[1],ids=entry.column_ids.slice();
+ delete meta.entries[0].column_ids;delete entry.column_ids;delete entry.legacy;
+ h.excel.sheets.shift();
+ const writes=h.excel.writes.length;
+ await h.investigation.load('conversation');
+ assert.equal(h.investigation.info(did).ready,false);
+ assert.match(h.node('documents-list').children[0].textContent,/미완료/);
+ assert.deepEqual(h.excel.settings.get(key).entries[1].column_ids,ids);
+ assert.notEqual(h.excel.settings.get(key),meta);
+ assert.deepEqual(h.excel.sheets,[sheet]);assert.equal(h.excel.writes.length,writes);
+ sheet.cells[3]=['구분 이름','조건 이름','근거 페이지'];
+ sheet.cells[4][1]='편집 C';h.excel.moveColumn(sheet,1,0);
+ h.chatReply={answer:'검토 시트를 확인할게.',ui_action:{type:'document_action',action:'extract',document_id:did}};
+ h.node('message').value=doc.filename+' 추출 재시도';
+ assert.equal(await h.chat.sendMessage(),true);
+ assert.equal(h.investigation.info(did).ready,true);
+ assert.match(h.node('documents-status').textContent,/품목 검토 시트를 복구했어요/);
+ assert.equal(h.excel.sheets.length,2);assert.equal(h.excel.sheets[0],sheet);
+ assert.deepEqual(h.excel.settings.get(key).entries[1].column_ids,ids);
+ assert.equal(h.excel.writes.slice(writes).some(write=>write.sheet===sheet.id),false);
+ await h.node('documents-apply').emit('click');assert.match(h.chatText(),/납품.*편집 C/);
+ const saves=()=>h.calls.filter(c=>c.opts.method==='PUT'&&c.url.includes('/reviews/'));
+ assert.equal(saves().length,0);
+ await h.messages.command('적용');
+ assert.equal(saves().length,1);
+ assert.deepEqual(h.state.reviews[did],[item,{...other,target:{...other.target,description:'편집 C'}}]);
+});
+
+test('preview rejects ambiguous legacy roles and still binds the next intact table',async()=>{
+ const h=await setup(true);await h.upload('품목.pdf');
+ const [doc]=h.documents.items(),did=doc.document_id,key='kcs.pdf-review.conversation.'+did,rows=[item,other];
+ h.state.reviews[did]=rows;h.excel.settings.delete(key);h.excel.sheets.length=0;
+ await h.window.investigationSheet.ensure('conversation',did,doc.filename,rows);
+ const [ambiguous]=h.excel.sheets,meta=h.excel.settings.get(key),ids=meta.entries[1].column_ids.slice();
+ for(const entry of meta.entries)delete entry.column_ids;
+ ambiguous.cells[3][0]='구분 이름';ambiguous.cells[3][2]='규격 이름';
+ const writes=h.excel.writes.length;
+ await h.node('documents-apply').emit('click');
+ assert.equal(h.investigation.info(did).ready,false);
+ assert.match(h.node('documents-status').textContent,/반영할 검토 시트가 없어요.*열 연결을 확인할 수 없어요/s);
+ assert.equal(h.excel.settings.get(key).entries[0].column_ids,undefined);
+ assert.deepEqual(h.excel.settings.get(key).entries[1].column_ids,ids);
+ assert.notEqual(h.excel.settings.get(key),meta);
+ assert.equal(await h.investigation.extract(did,doc.filename),false);
+ assert.match(h.node('documents-status').textContent,/열 연결을 확인할 수 없어요/);
+ assert.equal(h.excel.writes.length,writes);assert.equal(h.excel.sheets.length,2);
+ assert.equal(h.calls.filter(c=>c.url.includes('/reviews/')).length,0);
+});
+
 test('retry never announces success for a renamed sheet left by an interrupted repair',async()=>{
  const h=await setup(true);await h.upload('품목.pdf');
  const [doc]=h.documents.items();h.excel.sheets.pop();
