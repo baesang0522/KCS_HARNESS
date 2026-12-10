@@ -186,7 +186,79 @@ test('new review tables preserve roles through renaming and movement and reject 
 test('old ambiguous renamed columns are not guessed and can bind after original names are restored',async()=>{
  const h=setup();await h.review.ensure('c','d','파일.pdf',[row()]);const sheet=h.sheets[0];
  delete h.settings.get('kcs.pdf-review.c.d').entries[0].column_ids;sheet.cells[3]=['다른이름1','다른이름2','근거 페이지'];
+ assert.equal(await h.review.isReady('c','d',[row()]),false);
+ assert.equal(h.settings.get('kcs.pdf-review.c.d').entries[0].column_ids,undefined);
  await assert.rejects(h.review.read('c','d'),/열 연결을 확인/);
  sheet.cells[3]=['그룹명','회사명','근거 페이지'];assert.deepEqual(plain((await h.review.read('c','d')).rows),[row()]);
  sheet.cells[3]=['다른이름1','다른이름2','페이지'];assert.deepEqual(plain((await h.review.read('c','d')).rows),[row()]);
+});
+
+test('a linked table found on a different sheet blocks recovery without changing workbook settings',async()=>{
+ const h=setup(),rows=[row()];await h.review.ensure('c','d','해외.pdf',rows);
+ const key='kcs.pdf-review.c.d',before=structuredClone(h.settings.get(key)),[original]=h.sheets;
+ const unrelated=h.addSheet('다른 시트',[['보존']]);unrelated.tables.items.push(original.tables.items.pop());h.sheets.shift();
+ const count=h.writes.length;
+ assert.equal(await h.review.isReady('c','d',rows),false);
+ await assert.rejects(h.review.ensure('c','d','해외.pdf',rows),/다른 시트/);
+ assert.deepEqual(h.settings.get(key),before);assert.equal(h.writes.length,count);
+ assert.equal(h.sheets.length,1);
+});
+
+test('an interrupted repair preserves its partial sheet and never creates a duplicate on retry',async()=>{
+ const h=setup(),rows=[row()];await h.review.ensure('c','d','해외.pdf',rows);
+ h.sheets.pop();
+ h.beforeSync=()=>{if(h.sheets.some(sheet=>sheet.tables.items.length))throw Error('복구 쓰기 확인 실패');};
+ await assert.rejects(h.review.ensure('c','d','해외.pdf',rows),/복구 쓰기 확인 실패/);
+ h.beforeSync=null;const [partial]=h.sheets,writes=h.writes.length;
+ assert.equal(await h.review.isReady('c','d',rows),false);
+ await assert.rejects(h.review.ensure('c','d','해외.pdf',rows),/복구 연결이 미완료/);
+ assert.deepEqual(h.sheets,[partial]);assert.equal(h.writes.length,writes);
+ partial.name='이름을 바꾼 시트';partial.cells[4][1]='편집 C';
+ await assert.rejects(h.review.ensure('c','d','해외.pdf',rows),/복구 연결이 미완료/);
+ assert.deepEqual(h.sheets,[partial]);assert.equal(partial.tables.items.length,1);
+ assert.equal(partial.cells[4][1],'편집 C');assert.equal(h.writes.length,writes);
+ assert.equal(h.settings.get('kcs.pdf-review.c.d').pending_repair.worksheet_id,partial.id);
+ const unrelated=h.addSheet('해외',[['별도 자료']]);
+ h.sheets.shift();await h.review.ensure('c','d','해외.pdf',rows);
+ assert.equal(await h.review.isReady('c','d',rows),true);
+ assert.equal(h.sheets.length,2);
+ assert.deepEqual(unrelated.cells,[['별도 자료']]);
+});
+
+test('a lost sheet creation response blocks duplicate writes until the untracked sheet is removed',async()=>{
+ const h=setup(),rows=[row()],unrelated=h.addSheet('작업표',[['보존']]);
+ await h.review.ensure('c','d','해외.pdf',rows);h.sheets.pop();
+ h.beforeSync=()=>{if(h.sheets.length>1)throw Error('시트 추가 응답 유실');};
+ await assert.rejects(h.review.ensure('c','d','해외.pdf',rows),/시트 추가 응답 유실/);
+ h.beforeSync=null;
+ const partial=h.sheets[1],writes=h.writes.length,pending=h.settings.get('kcs.pdf-review.c.d').pending_repair;
+ assert.equal(pending.worksheet_id,undefined);
+ partial.name='개명한 시트';
+ await assert.rejects(h.review.ensure('c','d','해외.pdf',rows),/복구 연결이 미완료/);
+ assert.deepEqual(h.sheets,[unrelated,partial]);assert.equal(h.writes.length,writes);
+ h.sheets.pop();
+ await h.review.ensure('c','d','해외.pdf',rows);
+ assert.equal(await h.review.isReady('c','d',rows),true);
+ assert.equal(h.sheets.length,2);assert.deepEqual(unrelated.cells,[['보존']]);
+});
+
+test('a name-only repair record cannot establish that a renamed sheet is gone',async()=>{
+ const h=setup(),rows=[row()];await h.review.ensure('c','d','해외.pdf',rows);
+ const meta=h.settings.get('kcs.pdf-review.c.d'),old=h.sheets.pop();
+ meta.pending_repair={kind:'supplier',name:old.name};
+ const partial=h.addSheet('개명한 시트',[['편집 C']]),writes=h.writes.length;
+ await assert.rejects(h.review.ensure('c','d','해외.pdf',rows),/시트 ID가 없어.*복구 전 통합문서/);
+ assert.deepEqual(h.sheets,[partial]);assert.deepEqual(partial.cells,[['편집 C']]);
+ assert.equal(h.writes.length,writes);
+});
+
+test('retry restores an empty review sheet and rejects duplicate links without writes',async()=>{
+ const h=setup();await h.review.ensure('c','d','해외.pdf',[]);
+ h.sheets.pop();await h.review.ensure('c','d','해외.pdf',[]);
+ assert.equal(h.sheets.length,1);assert.deepEqual(plain((await h.review.read('c','d')).rows),[]);
+ const meta=h.settings.get('kcs.pdf-review.c.d'),writes=h.writes.length;
+ meta.entries.push({...meta.entries[0]});
+ assert.equal(await h.review.isReady('c','d',[]),false);
+ await assert.rejects(h.review.ensure('c','d','해외.pdf',[]),/중복/);
+ assert.equal(h.writes.length,writes);
 });
