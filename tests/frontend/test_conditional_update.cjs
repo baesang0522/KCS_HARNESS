@@ -1,12 +1,12 @@
 const test=require('node:test'), assert=require('node:assert/strict');
 const {createDOM}=require('../helpers/taskpane_dom.cjs');
 const {createInvestigationHost}=require('../helpers/investigation_host.cjs');
-async function fixture(rows, scopeRows = 1) {
+async function fixture(rows, scopeRows = 1, withFilter = true) {
     const h=createDOM(), host=createInvestigationHost();
     const f=host.workspace(['id','제품 설명','검토메모'],rows || [[1,'AB-12 ONE','old'],[2,'OTHER','=1+1'],[3,'AB-12 TWO','manual']]);
     // A previous task selected only one row and saved a different filter.
     let stored={...f.work,workspace_id:'work',target:{...f.target,row_count:scopeRows},
-        row_filter:{column_id:f.work.columns[1].column_id,operator:'equals',value:'old'}};
+        row_filter:withFilter ? {column_id:f.work.columns[1].column_id,operator:'equals',value:'old'} : null};
     let busy=false, controller, job;const completed=[], requests=[];
     h.sandbox.Excel=host.Excel;h.sandbox.Office={context:{requirements:{isSetSupported:()=>true}}};
     h.window.workspaceStore={current:async()=>stored,save:async work=>{stored=structuredClone(work);}};
@@ -135,6 +135,32 @@ test('omitted scope keeps the current range and rereads manually changed filter 
     assert.deepEqual(f.sheet.cells.slice(1).map(r=>r[2]),['재확인','keep']);
     f.sheet.cells[2][2]='old';await f.controller.configure(f.operation);await f.controller.previewOperation();
     await f.h.messages.command('적용');assert.deepEqual(f.sheet.cells.slice(1).map(r=>r[2]),['재확인','재확인']);
+});
+test('clearing an unfiltered one-row selection lets the same conditional preview update a newly included row', async()=>{
+    const f = await fixture([[1,'AB','Y'],[2,'AB','old'],[3,'AA','old']], 1, false);
+    const operation = {...f.operation, condition_scope:'current', assigned_value:'Y',
+        condition:{...f.operation.condition, operator:'equals', value:'AB'}};
+    const before = structuredClone(f.sheet.cells);
+    await f.controller.configure(operation);
+    await f.controller.previewOperation();
+    assert.equal(f.requests.filter(r=>r.body.status==='NO_CHANGE').length, 1);
+    assert.equal(f.h.action('적용'), undefined);
+    assert.deepEqual(f.sheet.cells, before);
+    const firstRequestCount = f.requests.length;
+
+    await f.controller.changeScope({mode:'clear'});
+    const restored = await f.controller.context();
+    assert.equal(restored.row_filter, null);
+    assert.equal(restored.row_start, f.target.row_start);
+    assert.equal(restored.row_count, 3);
+    await f.controller.configure(operation);
+    await f.controller.previewOperation();
+    assert.deepEqual(f.requests.slice(firstRequestCount).filter(r=>r.url.includes('/preview')).flatMap(r=>r.body.rows),
+        [{excel_row:f.target.row_start + 1, values:['AB']}, {excel_row:f.target.row_start + 2, values:['AB']}]);
+    assert.deepEqual(f.sheet.cells, before);
+    await f.h.messages.command('적용');
+    assert.deepEqual(f.sheet.cells.slice(1).map(r=>r[2]), ['Y','Y','old']);
+    assert.equal(f.requests.filter(r=>r.body.status==='APPLIED').length, 1);
 });
 test('changes to the inherited filter after preview reject writes, even when the new condition did not change',async()=>{
     for(const index of [1,2]) {

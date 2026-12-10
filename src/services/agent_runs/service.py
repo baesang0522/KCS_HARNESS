@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from services.errors import ConflictError, NotFoundError, RepeatedReadError, ModelProcessingError, processing_error
 from services.debug_log import error_details, log_event
 from services.agent_runs.schemas import AgentRun, ReadAction
+from services.operations.schemas import CombinedRowFilter, FilterGroup, RowFilter, RowScope
 from services.similarity import SimilarityRequest, inspect_similarity
 from services.investigation.model_context import history_summary
 
@@ -25,6 +26,18 @@ def same_workspace(a, b):
 
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def row_scope_comparison_key(scope: RowScope | None):
+    if isinstance(scope, RowFilter):
+        return {**scope.model_dump(), "value": scope.comparison_value_key()}
+    if isinstance(scope, FilterGroup):
+        return {"operator": scope.operator, "conditions": [row_scope_comparison_key(item) for item in scope.conditions]}
+    if isinstance(scope, CombinedRowFilter):
+        return {"base": row_scope_comparison_key(scope.base), "base_ids": scope.base_ids,
+                "steps": [{"mode": step.mode, "condition": row_scope_comparison_key(step.condition)}
+                          for step in scope.steps]}
+    return scope.model_dump() if scope is not None else None
 
 
 def public(run):
@@ -270,8 +283,8 @@ async def advance(*, conversation, conversation_id, run_id, payload, runtime, op
             if reconcile_job(run, operation_jobs, formula_jobs):
                 return public(run)
             run.deadline = None
-            if not automatic:
-                # A human approved the write; restart the automatic segment's guards.
+            if not automatic and run.observation["status"] == "APPLIED":
+                # An approved write restarts the automatic segment's guards.
                 run.steps = 0
                 run.seen.clear()
             else:
@@ -351,7 +364,16 @@ async def advance(*, conversation, conversation_id, run_id, payload, runtime, op
                 action["auto_apply"] = True
             if action is None or action["type"] not in {"configure_operation", "confirm_selection", "change_scope"}:
                 raise ModelProcessingError("이 도구는 목표 실행에 연결되지 않았습니다. 수동 작업 후 이어가세요.")
-        key = fingerprint(action)
+        repeat_action = action
+        if action["type"] == "configure_operation":
+            repeat_action = {**action}
+            if parsed.operation.condition is not None:
+                repeat_action["operation"] = {**action["operation"],
+                                              "condition": row_scope_comparison_key(parsed.operation.condition)}
+            if parsed.operation.condition_scope == "current":
+                repeat_action.update(row_start=workspace["row_start"], row_count=workspace["row_count"],
+                                     row_filter=row_scope_comparison_key(payload.workspace.row_filter))
+        key = fingerprint(repeat_action)
         if key in run.seen:
             run.status, run.answer = "PAUSED", "같은 행동이 반복되어 멈췄습니다. 결과를 확인하고 다음 조건을 알려주세요."
             return public(run)
