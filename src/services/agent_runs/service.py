@@ -351,10 +351,16 @@ async def advance(*, conversation, conversation_id, run_id, payload, runtime, op
                 action["auto_apply"] = True
             if action is None or action["type"] not in {"configure_operation", "confirm_selection", "change_scope"}:
                 raise ModelProcessingError("이 도구는 목표 실행에 연결되지 않았습니다. 수동 작업 후 이어가세요.")
-        if action["type"] == "configure_operation" and action["operation"]["condition_scope"] != "all":
-            key = fingerprint({**action, "row_filter": workspace.get("row_filter")})
-        else:
-            key = fingerprint(action)
+        repeat_action = action
+        if action["type"] == "configure_operation":
+            repeat_action = {**action}
+            if parsed.operation.condition is not None:
+                condition = {**action["operation"]["condition"], "value": parsed.operation.condition.comparison_value_key()}
+                repeat_action["operation"] = {**action["operation"], "condition": condition}
+            if parsed.operation.condition_scope == "current":
+                repeat_action.update(row_start=workspace["row_start"], row_count=workspace["row_count"],
+                                     row_filter=workspace["row_filter"])
+        key = fingerprint(repeat_action)
         if key in run.seen:
             run.status, run.answer = "PAUSED", "같은 행동이 반복되어 멈췄습니다. 결과를 확인하고 다음 조건을 알려주세요."
             return public(run)

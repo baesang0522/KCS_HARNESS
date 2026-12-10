@@ -13,6 +13,7 @@ Text = Annotated[str, Field(max_length=32767)]
 ColumnId = Annotated[str, Field(min_length=1, max_length=256)]
 TaskType = Literal["investigation", "model_normalization", "counterparty_cleanup"]
 FIND_REQUIRED = "찾을 문자열을 입력하세요."
+NUMERIC_COMPARISONS = {"gt", "gte", "lt", "lte"}
 
 
 class StrictModel(BaseModel):
@@ -70,7 +71,7 @@ class RowFilter(StrictModel):
 
     @model_validator(mode="after")
     def validate_number(self):
-        if self.operator in {"gt", "gte", "lt", "lte"} and self.number(self.value) is None:
+        if self.operator in NUMERIC_COMPARISONS and self.number(self.value) is None:
             raise ValueError("숫자 비교 기준은 단위를 정리한 유한한 숫자로 지정하세요.")
         return self
 
@@ -85,8 +86,21 @@ class RowFilter(StrictModel):
         except (InvalidOperation, OverflowError, ValueError):
             return None
 
+    def comparison_value_key(self):
+        if self.operator in {"blank", "not_blank"}:
+            return ""
+        if self.operator in NUMERIC_COMPARISONS:
+            number = self.number(self.value)
+            if number == 0:
+                return "0"
+            # Strip trailing zeros without rounding to the decimal context's precision.
+            sign, digits, exponent = number.as_tuple()
+            coefficient = "".join(map(str, digits)).rstrip("0")
+            return sign, coefficient, exponent + len(digits) - len(coefficient)
+        return self.value
+
     def matches(self, value):
-        if self.operator in {"gt", "gte", "lt", "lte"}:
+        if self.operator in NUMERIC_COMPARISONS:
             actual, wanted = self.number(value), self.number(self.value)
             if actual is None:
                 return None

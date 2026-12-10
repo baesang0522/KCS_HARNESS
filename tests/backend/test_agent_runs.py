@@ -85,7 +85,7 @@ class AgentTests(unittest.TestCase):
 
     def create_job(self,state):
         source=dict(operation_job_id=str(uuid4()),conversation_id=self.cid,workspace_id=self.workspace['workspace_id'],
-            worksheet_id='sheet',table_id='table',task_type='investigation',row_start=1,row_count=self.workspace['row_count'],row_filter=self.workspace.get('row_filter'),
+            worksheet_id='sheet',table_id='table',task_type='investigation',row_start=self.workspace['row_start'],row_count=self.workspace['row_count'],row_filter=self.workspace.get('row_filter'),
             operation=state['step']['action']['operation'])
         response=self.client.post('/operation-jobs',json=source)
         self.assertEqual(response.status_code,200,response.text)
@@ -131,31 +131,50 @@ class AgentTests(unittest.TestCase):
                 self.assertEqual(self.advance('update_matching_rows', args)['status'], 'WAITING_USER')
 
     def test_no_change_allows_followup_with_different_conditions(self):
-        for change in ('operation', 'scope'):
+        for change in ('operation', 'scope', 'clear', 'shift', 'same'):
             with self.subTest(change=change):
                 self.workspace.pop('row_filter', None)
+                self.workspace.update(row_start=1, row_count=3 if change in ('operation', 'scope') else 1)
                 if change == 'scope':
                     self.workspace['row_filter'] = dict(column_id='flag', operator='equals', value='Y')
                 self.start('상호가 AA 또는 AB인 행의 판정을 Y로 바꿔줘')
-                first = self.write_step()
+                args = dict(condition_column_id='name', operator='equals',
+                            value='AA' if change in ('operation', 'scope') else 'AB',
+                            destination_column_id='flag', assigned_value='Y')
+                first = self.advance('update_matching_rows', args)
                 jid = self.create_job(first)
                 query = {'conversation_id': self.cid}
                 response = self.client.post(f'/operation-jobs/{jid}/status', params=query, json={'status': 'NO_CHANGE'})
                 self.assertEqual(response.status_code, 200, response.text)
 
                 receipt = self.receipt(first)
-                condition = 'AB'
-                if change == 'scope':
+                if change == 'operation':
+                    args['value'] = 'AB'
+                elif change == 'scope':
                     row_filter = dict(column_id='flag', operator='equals', value='N')
                     scope = self.advance('change_scope', {'mode': 'replace', **row_filter}, receipt)
                     self.assertEqual(scope['status'], 'WAITING_EXCEL')
                     self.workspace['row_filter'] = row_filter
                     receipt = self.receipt(scope, message='작업 범위 변경')
-                    condition = 'AA'
-                args = dict(condition_column_id='name', operator='equals', value=condition,
-                            destination_column_id='flag', assigned_value='Y')
+                elif change in ('clear', 'same'):
+                    scope = self.advance('change_scope', {'mode': 'clear'}, receipt)
+                    self.assertEqual(scope['status'], 'WAITING_EXCEL')
+                    if change == 'clear':
+                        self.workspace['row_count'] = 3
+                    receipt = self.receipt(scope, message='표 본문 범위 복원')
+                else:
+                    self.workspace['row_start'] = 2
+
+                jobs = set(self.app.state.operation_jobs)
                 next_step = self.advance('update_matching_rows', args, receipt)
+                if change == 'same':
+                    self.assertEqual(next_step['status'], 'PAUSED')
+                    self.assertIsNone(next_step['step'])
+                    self.assertEqual(set(self.app.state.operation_jobs), jobs)
+                    continue
+
                 self.assertEqual(next_step['status'], 'WAITING_USER')
+                condition = args['value']
                 self.assertEqual(next_step['step']['action']['operation']['condition']['value'], condition)
                 next_id = self.create_job(next_step)
                 url = f'/operation-jobs/{next_id}'
@@ -172,6 +191,47 @@ class AgentTests(unittest.TestCase):
                 self.assertEqual(done['status'], 'COMPLETED')
                 self.assertEqual(done['observation']['status'], 'APPLIED')
                 self.assertEqual(done['steps'], 1)
+
+    def test_no_change_repeat_uses_condition_comparison_semantics(self):
+        for scope, operator, first_value, next_value, expected in (
+            ('current', 'blank', '', '빈칸', 'PAUSED'),
+            ('current', 'not_blank', '', '-', 'PAUSED'),
+            ('current', 'gt', '100', '100.0', 'PAUSED'),
+            ('current', 'lt', '-0', '+0.00', 'PAUSED'),
+            ('current', 'lte', '1e-400', '10e-401', 'PAUSED'),
+            ('all', 'gte', '100', '+1.00e2', 'PAUSED'),
+            ('current', 'gt', '100', '101', 'WAITING_USER'),
+            ('current', 'gt', '0', '1e-400', 'WAITING_USER'),
+            ('current', 'gt', '10000000000000000000000000001', '10000000000000000000000000002', 'WAITING_USER'),
+            ('current', 'equals', '100', '100.0', 'WAITING_USER'),
+            ('current', 'gt', '100', '1e999', 'FAILED'),
+        ):
+            with self.subTest(scope=scope, operator=operator, value=next_value, first_value=first_value):
+                self.workspace.update(row_start=1, row_count=3)
+                self.start('조건에 맞는 행의 판정을 Y로 바꿔줘')
+                args = dict(condition_column_id='name', operator=operator, value=first_value,
+                            destination_column_id='flag', assigned_value='Y', scope=scope)
+                first = self.advance('update_matching_rows', args)
+                self.assertEqual(first['step']['action']['operation']['condition']['value'], first_value)
+                jid = self.create_job(first)
+                response = self.client.post(f'/operation-jobs/{jid}/status', params={'conversation_id': self.cid},
+                                            json={'status': 'NO_CHANGE'})
+                self.assertEqual(response.status_code, 200, response.text)
+                jobs = set(self.app.state.operation_jobs)
+
+                if scope == 'all':
+                    self.workspace.update(row_start=2, row_count=1)
+                args['value'] = next_value
+                followup = self.advance('update_matching_rows', args, self.receipt(first) if scope == 'current' else None)
+                self.assertEqual(followup['status'], expected)
+                if expected == 'WAITING_USER':
+                    self.assertEqual(followup['step']['action']['operation']['condition']['value'], next_value)
+                    second_id = self.create_job(followup)
+                    self.assertEqual(set(self.app.state.operation_jobs) - jobs, {second_id})
+                else:
+                    self.assertIsNone(followup['step'])
+                    self.assertEqual(set(self.app.state.operation_jobs), jobs)
+                    self.assertEqual(followup['observation']['status'], 'NO_CHANGE')
 
     def test_console_logs_link_tools_to_excel_receipts(self):
         with patch("builtins.print") as output:
