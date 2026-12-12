@@ -17,7 +17,39 @@ BLOCKED_FORMULA = re.compile(
     re.IGNORECASE,
 )
 EMPTY_SINGLE_TEXT = re.compile(r"(?<![A-Za-z0-9_])''(?=$|[,;)])")
-SINGLE_QUOTED_TEXT = re.compile(r"'([^']+)'(?=\s*[,;)])")
+TEXT_ARGUMENT_END = re.compile(r"\s*[,;)]")
+# Match each Excel quoted token as a whole, including doubled quote escapes.
+FORMULA_TOKEN = re.compile(r'''"(?:[^"]|"")*"|'(?:[^']|'')*'|[()'"]''')
+
+
+def _validate_formula_tokens(value: str) -> str:
+    depth = 0
+
+    def check(match: re.Match[str]) -> str:
+        nonlocal depth
+        token = match[0]
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            if depth == 0:
+                raise ValueError("수식에 여는 괄호 없이 닫는 괄호가 있습니다.")
+            depth -= 1
+        elif token in ('"', "'"):
+            raise ValueError("수식에 닫히지 않은 따옴표가 있습니다.")
+        elif token == "''":
+            if EMPTY_SINGLE_TEXT.match(value, match.start()):
+                return '""'
+        elif token.startswith("'") and TEXT_ARGUMENT_END.match(value, match.end()):
+            # Repair single-quoted text arguments without editing sheet names
+            # or the contents of double-quoted strings.
+            text = token[1:-1].replace("''", "'").replace('"', '""')
+            return f'"{text}"'
+        return token
+
+    value = FORMULA_TOKEN.sub(check, value)
+    if depth:
+        raise ValueError("수식에 닫히지 않은 괄호가 있습니다.")
+    return value
 
 
 def _cell_parts(address: str) -> tuple[int, int]:
@@ -178,12 +210,7 @@ class FormulaAction(BaseModel):
             or BLOCKED_FORMULA.search(value)
         ):
             raise ValueError("외부 통합문서·웹·실시간 데이터 참조는 지원하지 않습니다.")
-        # Excel text literals use double quotes. Repair the common LLM typo
-        # for an empty literal while leaving escaped apostrophes in sheet names alone.
-        value = EMPTY_SINGLE_TEXT.sub('""', value)
-        value = SINGLE_QUOTED_TEXT.sub(r'"\1"', value)
-        # Preserve row-relative ranges as well as intentionally fixed lookup tables.
-        return value
+        return _validate_formula_tokens(value)
 
     @model_validator(mode="after")
     def validate_shape(self):
