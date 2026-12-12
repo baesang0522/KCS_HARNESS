@@ -27,6 +27,31 @@ def plan(formula):
 
 
 class FormulaReferenceTests(unittest.IsolatedAsyncioTestCase):
+    def test_unconnected_new_output_uses_excel_selection_and_keeps_reference(self):
+        start = next(t for t in build_request_tools({}) if t.name == 'start_task')
+        for output in [{'mode': 'new'}, {'mode': 'new', 'name': '일치여부'}]:
+            with self.subTest(output=output):
+                decision = RequestDecision.model_validate(start.invoke({
+                    'task_type': 'formula', 'reference_sheet_names': ['기준목록'], 'output': output,
+                }))
+                action, answer = decision_action(decision, None)
+                checked = ConfirmSelectionAction.model_validate(action)
+                self.assertIsNone(checked.workspace_id)
+                self.assertIsNone(checked.column_ids)
+                self.assertEqual(checked.reference_sheet_names, ['기준목록'])
+                self.assertEqual((checked.output.mode, checked.output.name), ('new', output.get('name')))
+                self.assertIn('범위', answer)
+                self.assertNotIn('ID', answer)
+
+        with self.assertRaisesRegex(ValueError, '작업표'):
+            start.invoke({'task_type': 'formula', 'output': {'mode': 'existing', 'column_id': 'result'}})
+        with self.assertRaises(ValueError):
+            start.invoke({'task_type': 'investigation', 'output': {'mode': 'new'}})
+        with self.assertRaisesRegex(ValueError, '원본 시트에서 선택한 범위'):
+            start.invoke({'task_type': 'formula', 'input_column_ids': ['unknown'], 'output': {'mode': 'new'}})
+        empty_inputs = start.invoke({'task_type': 'formula', 'input_column_ids': [], 'output': {'mode': 'new'}})
+        self.assertIsNone(empty_inputs['formula_column_ids'])
+
     def test_chat_routes_reference_names_without_requesting_reference_column_ids(self):
         workspace={'workspace_id':str(uuid4()),'columns':[{'column_id':'supplier','header':'해외공급자 상호','role':'company_name'}]}
         tools=build_request_tools({'workspace':workspace})

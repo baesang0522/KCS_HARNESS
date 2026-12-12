@@ -49,9 +49,24 @@
             return message;
         }
 
+        function clarifySelection(question, referenceSheetName) {
+            ui.setStatus("");
+            ui.ask(question, function (answer) {
+                if (referenceSheetName) {
+                    inputScope.reference_sheet_names = inputScope.reference_sheet_names.map(function (name) {
+                        return name === referenceSheetName ? answer.trim() : name;
+                    });
+                    instruction += "\n참조 시트 ‘" + referenceSheetName + "’의 정확한 이름: " + answer.trim();
+                } else if (formulaJob) instruction += "\n" + question + "\n" + answer;
+                selection = formulaJob = null;
+                return selectAndPlan();
+            });
+        }
+
         async function selectAndPlan() {
             if (options.isBusy() || !instruction) return;
             var run = options.beginRequest();
+            var standaloneNewColumn = inputScope && !inputScope.workspace_id && inputScope.output && inputScope.output.mode === "new";
             options.setBusy(true);
             ui.open();
             ui.setStatus(useWorkspace && inputScope && inputScope.workspace_id
@@ -64,9 +79,12 @@
                 selection = await excel.readFormulaContext(options.getTarget ? await options.getTarget(inputScope, !useWorkspace) : null, inputScope && inputScope.reference_sheet_names || []);
                 if (options.validateSource) await options.validateSource(selection, targetSnapshot);
                 options.checkRequest(run);
+                if (standaloneNewColumn && inputScope.reference_sheet_names && inputScope.reference_sheet_names.length && !selection.reference_sheets.length) {
+                    clarifySelection("현재 선택한 시트가 참조 시트예요. 비교할 원본 시트에서 입력 범위를 선택한 뒤 알려주세요.");
+                    return;
+                }
                 var names = (selection.input_columns || []).map(function (column) { return column.header; }).join(", ");
                 ui.setStatus((names || selection.address) + " · " + selection.row_count.toLocaleString() + "행으로 수식 계획을 만들고 있습니다…");
-                if (inputScope && inputScope.output && inputScope.output.name) instruction += "\n결과 열 이름: " + inputScope.output.name;
                 var payload = Object.assign({}, selection, {
                     conversation_id: options.getConversationId(),
                     origin_request_id: inputScope && inputScope.origin_request_id || null,
@@ -90,7 +108,9 @@
                 });
                 options.checkRequest(run);
                 if (formulaJob.status === "NEEDS_INPUT") {
-                    options.complete(formulaJob.clarification || "작업에 필요한 정보를 알려주세요.");
+                    var question = formulaJob.clarification || "작업에 필요한 정보를 알려주세요.";
+                    if (standaloneNewColumn) clarifySelection(question);
+                    else options.complete(question);
                     return;
                 }
                 if (formulaJob.status !== "PREVIEW_READY" || !formulaJob.preview) {
@@ -107,6 +127,10 @@
                     await options.reportStop(run);
                     var stopped = await failPreview("수식 계획 생성을 중지했습니다. 셀은 변경하지 않았습니다.");
                     options.complete(stopped, formulaJob && {kind: "formula", job_id: formulaJob.formula_job_id, status: "FAILED"});
+                } else if (standaloneNewColumn && error.referenceSheetName) {
+                    clarifySelection(error.message, error.referenceSheetName);
+                } else if (standaloneNewColumn && !selection && (error.needsRange || error.code === "InvalidSelection")) {
+                    clarifySelection((error.needsRange ? error.message : "원본 시트에서 연속된 입력 범위를 선택해 주세요.") + " 선택한 뒤 알려주세요.");
                 } else {
                     var message = await failPreview(error.message);
                     options.complete(message, formulaJob && {kind: "formula", job_id: formulaJob.formula_job_id, status: "FAILED"});
@@ -249,6 +273,7 @@
             openAndSelect: function (value, scope) {
                 instruction = value;
                 inputScope = scope || null;
+                if (inputScope && inputScope.output && inputScope.output.name) instruction += "\n결과 열 이름: " + inputScope.output.name;
                 selection = formulaJob = preview = targetSnapshot = null;
                 applied = false;
                 writeAttempted = false;

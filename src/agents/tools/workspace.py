@@ -31,7 +31,8 @@ def build_workspace_tools(task_context: dict):
         같은 업무 안의 전처리, 치환, 분리 요청에는 사용하지 않는다.
         치수·두께 추출은 행 조건이나 기존 결과 열이 있어도 parse_dimensions다. 추출된 숫자의 비교·계산만 formula다.
         다른 시트를 조회하는 수식은 reference_sheet_names에 사용자가 말한 시트 이름을 지정한다.
-        input_column_ids에는 현재 작업표 열만 넣는다. 다른 시트의 열 ID를 사용자에게 요구하지 않는다.
+        input_column_ids에는 현재 작업표 열만 넣는다. 작업표가 없으면 생략하고 Excel 선택 범위를 사용한다.
+        사용자에게 내부 열 ID를 묻지 않는다. 작업표 없이도 새 열 이름과 참조 시트를 지정할 수 있다.
         수식의 새 열은 output에 mode=new와 name만 지정한다. anchor/side로 중간 삽입 위치를 만들지 않는다."""
         if task_type == "formula" and re.search(
             r"(?:두께|치수|외경|직경|규격)(?:\s*(?:규격|값|숫자))?"
@@ -43,11 +44,12 @@ def build_workspace_tools(task_context: dict):
                 raise ValueError("참조 시트 이름은 수식 요청에만 지정하세요.")
             reference_sheet_names = list(dict.fromkeys(name.strip() for name in reference_sheet_names))
         if output:
-            if task_type != "formula" or not workspace:
-                raise ValueError("작업표의 수식 요청에만 저장 위치를 지정하세요.")
-            output_ids = [v for v in [output.column_id, output.anchor] if v]
-            if output_ids:
-                resolve_columns(workspace, output_ids)
+            if task_type != "formula":
+                raise ValueError("수식 요청에만 저장 위치를 지정하세요.")
+            if output.mode == "existing":
+                if not workspace:
+                    raise ValueError("기존 결과 열을 사용하려면 해당 작업표를 먼저 연결하세요.")
+                resolve_columns(workspace, [output.column_id])
         answer = "작업할 범위를 선택하고 설정을 확인해 주세요."
         if task_type == "formula" and workspace:
             if not input_column_ids:
@@ -58,6 +60,11 @@ def build_workspace_tools(task_context: dict):
             names = [next(column.get("header", column["column_id"]) for column in workspace["columns"]
                           if str(column["column_id"]) == column_id) for column_id in input_column_ids]
             answer = "작업표의 ‘" + " · ".join(names) + "’ 열을 찾아 필터로 제외되거나 숨겨진 행을 포함한 현재 데이터 전체 행으로 수식을 준비합니다. 기존 필터 조건은 유지합니다. Excel에서 열을 따로 선택할 필요는 없습니다. 적용 전에 결과를 확인해 주세요."
+        elif task_type == "formula" and output:
+            if input_column_ids:
+                raise ValueError("작업표가 없으면 input_column_ids를 생략하고 원본 시트에서 선택한 범위를 사용하세요.")
+            input_column_ids = None
+            answer = "Excel에서 선택한 원본 데이터 범위로 수식 미리보기를 준비할게요."
         elif input_column_ids is not None:
             raise ValueError("작업 표의 수식 요청에만 입력 열 ID를 지정하세요.")
         return {
