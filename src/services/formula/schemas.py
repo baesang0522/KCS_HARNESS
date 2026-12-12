@@ -234,6 +234,7 @@ class FormulaPlan(BaseModel):
     summary: str = Field(min_length=1, max_length=500)
     actions: tuple[FormulaAction, ...] = Field(default=(), max_length=3)
     clarification: str | None = Field(default=None, min_length=1, max_length=500)
+    clarification_input: Literal["reference_sheet", "range", "other"] | None = None
     warnings: tuple[str, ...] = Field(default=(), max_length=10)
 
     @model_validator(mode="after")

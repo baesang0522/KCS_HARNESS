@@ -23,8 +23,14 @@
                 var workspace = options.getWorkspace();
                 if (!workspace) {
                     if (!fromSelection && scope && scope.workspace_id) throw new Error("요청한 작업 표를 다시 열어주세요.");
-                    if (fromSelection || (scope && scope.output && scope.output.mode === 'new')) return null;
-                    return options.getLastFormula();
+                    if (fromSelection || !scope || !scope.use_previous_result) return null;
+                    var previous = options.getLastFormula();
+                    if (!previous) {
+                        var error = new Error("직전 수식의 단일 결과 범위를 확인할 수 없습니다. 사용할 원본 범위를 선택해 주세요.");
+                        error.needsRange = true;
+                        throw error;
+                    }
+                    return previous;
                 }
                 var chosen = null;
                 if (fromSelection) {

@@ -28,6 +28,7 @@ class ChatRequest(BaseModel):
 
 
 class ConfirmSelectionAction(BaseModel):
+    use_previous_result: bool = False
     reference_sheet_names: list[str] | None = None
     output: FormulaOutput | None = None
     instruction: str | None = None

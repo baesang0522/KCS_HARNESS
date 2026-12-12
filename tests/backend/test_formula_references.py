@@ -52,6 +52,28 @@ class FormulaReferenceTests(unittest.IsolatedAsyncioTestCase):
         empty_inputs = start.invoke({'task_type': 'formula', 'input_column_ids': [], 'output': {'mode': 'new'}})
         self.assertIsNone(empty_inputs['formula_column_ids'])
 
+    def test_standalone_source_is_independent_of_output_placement(self):
+        start = next(t for t in build_request_tools({}) if t.name == 'start_task')
+        for options in [{}, {'use_previous_result': True}]:
+            for output in [None, {'mode': 'new'}]:
+                with self.subTest(options=options, output=output):
+                    result = start.invoke(dict(task_type='formula', input_column_ids=[],
+                                               output=output, **options))
+                    action, _ = decision_action(RequestDecision.model_validate(result), None)
+                    checked = ConfirmSelectionAction.model_validate(action)
+                    self.assertEqual(checked.use_previous_result, options.get('use_previous_result', False))
+                    self.assertEqual(checked.output.mode if checked.output else None, 'new' if output else None)
+
+    async def test_planner_returns_the_kind_of_missing_input(self):
+        async def respond(prompt, data):
+            return SimpleNamespace(content=json.dumps(dict(version=1, summary='확인',
+                clarification='기준 목록은 어디에 있어?', clarification_input='reference_sheet')))
+        runtime = SimpleNamespace(respond=respond, formula_prompt='test',
+                                  settings=SimpleNamespace(llm=SimpleNamespace(timeout_seconds=1)))
+        result = await generate_formula_plan(source().model_copy(update={'reference_sheets': ()}), None, runtime)
+        self.assertEqual(result.clarification_input, 'reference_sheet')
+        self.assertFalse(result.actions)
+
     def test_chat_routes_reference_names_without_requesting_reference_column_ids(self):
         workspace={'workspace_id':str(uuid4()),'columns':[{'column_id':'supplier','header':'해외공급자 상호','role':'company_name'}]}
         tools=build_request_tools({'workspace':workspace})

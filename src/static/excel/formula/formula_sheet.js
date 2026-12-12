@@ -47,7 +47,12 @@
                 throw error;
             }
             var sheet = matches[0];
-            if (sheet.id === sourceId || seen.has(sheet.id)) continue;
+            if (sheet.id === sourceId) {
+                var conflict = new Error("현재 선택한 시트가 참조 시트예요. 비교할 원본 시트에서 입력 범위를 선택해 주세요.");
+                conflict.needsRange = true;
+                throw conflict;
+            }
+            if (seen.has(sheet.id)) continue;
             seen.add(sheet.id); references.push(await readReferenceSheet(context, sheet));
         }
         return references;

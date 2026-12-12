@@ -25,6 +25,8 @@ test('taskpane forwards the chat origin to operation configuration and formula s
     const operation = {kind:'preprocess',column_ids:['in'],rules:[{operation:'trim'}]};
     await chatOptions.handleUIAction({type:'configure_operation',operation},'공백 제거','chat-1');
     await chatOptions.handleUIAction({type:'confirm_selection',task_type:'formula',workspace_id:'work',column_ids:['in']},'두 배','chat-2');
+    await chatOptions.handleUIAction({type:'confirm_selection',task_type:'formula',use_previous_result:true},'직전 결과를 두 배로','chat-3');
+    assert.equal(seen[2].scope.use_previous_result,true);
     assert.equal(seen[0].origin,'chat-1');assert.deepEqual(seen[0].operation,operation);
     assert.equal(seen[1].scope.origin_request_id,'chat-2');assert.equal(seen[1].instruction,'두 배');
 });

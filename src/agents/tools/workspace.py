@@ -24,6 +24,7 @@ def build_workspace_tools(task_context: dict):
             input_column_ids: list[str] | None = None,
             output: FormulaOutput | None = None,
             reference_sheet_names: list[str] | None = None,
+            use_previous_result: bool = False,
     ) -> dict:
         """새 업무를 시작하거나 수식·조건부 비교를 요청한다.
         A열의 마지막 단어가 B열에 있으면 추출하는 요청은 formula이며 두 입력 열 ID를 지정한다.
@@ -32,6 +33,7 @@ def build_workspace_tools(task_context: dict):
         치수·두께 추출은 행 조건이나 기존 결과 열이 있어도 parse_dimensions다. 추출된 숫자의 비교·계산만 formula다.
         다른 시트를 조회하는 수식은 reference_sheet_names에 사용자가 말한 시트 이름을 지정한다.
         input_column_ids에는 현재 작업표 열만 넣는다. 작업표가 없으면 생략하고 Excel 선택 범위를 사용한다.
+        작업표 없이 직전에 적용한 수식 결과를 입력으로 쓰라는 요청에만 use_previous_result=true를 지정한다.
         사용자에게 내부 열 ID를 묻지 않는다. 작업표 없이도 새 열 이름과 참조 시트를 지정할 수 있다.
         수식의 새 열은 output에 mode=new와 name만 지정한다. anchor/side로 중간 삽입 위치를 만들지 않는다."""
         if task_type == "formula" and re.search(
@@ -39,6 +41,8 @@ def build_workspace_tools(task_context: dict):
             r"(?:\s|만|을|를|부터|도|좀|다시)*(?:뽑|추출|파싱)", task_context.get("user_request", "")
         ):
             raise ValueError("치수 추출은 조건이 있어도 parse_dimensions를 사용하세요. 품목을 모르면 product를 생략해 질문하고, 행 조건은 condition에 전달하세요. 기존 결과 열은 fields 한 항목과 output으로 지정하세요.")
+        if use_previous_result and (workspace or task_type != "formula"):
+            raise ValueError("직전 수식 결과 범위는 작업표 없는 수식 요청에서만 지정하세요.")
         if reference_sheet_names:
             if task_type != "formula" or any(not name.strip() for name in reference_sheet_names):
                 raise ValueError("참조 시트 이름은 수식 요청에만 지정하세요.")
@@ -60,11 +64,12 @@ def build_workspace_tools(task_context: dict):
             names = [next(column.get("header", column["column_id"]) for column in workspace["columns"]
                           if str(column["column_id"]) == column_id) for column_id in input_column_ids]
             answer = "작업표의 ‘" + " · ".join(names) + "’ 열을 찾아 필터로 제외되거나 숨겨진 행을 포함한 현재 데이터 전체 행으로 수식을 준비합니다. 기존 필터 조건은 유지합니다. Excel에서 열을 따로 선택할 필요는 없습니다. 적용 전에 결과를 확인해 주세요."
-        elif task_type == "formula" and output:
+        elif task_type == "formula":
             if input_column_ids:
                 raise ValueError("작업표가 없으면 input_column_ids를 생략하고 원본 시트에서 선택한 범위를 사용하세요.")
             input_column_ids = None
-            answer = "Excel에서 선택한 원본 데이터 범위로 수식 미리보기를 준비할게요."
+            answer = ("직전 수식 결과 범위로 미리보기를 준비할게요." if use_previous_result
+                      else "Excel에서 선택한 원본 데이터 범위로 수식 미리보기를 준비할게요.")
         elif input_column_ids is not None:
             raise ValueError("작업 표의 수식 요청에만 입력 열 ID를 지정하세요.")
         return {
@@ -72,6 +77,7 @@ def build_workspace_tools(task_context: dict):
             "task_type": task_type,
             "formula_column_ids": input_column_ids,
             "formula_reference_sheets": reference_sheet_names,
+            "use_previous_result": use_previous_result,
             "formula_output": output.model_dump() if output else None,
             "operation": None,
             "answer": answer,
