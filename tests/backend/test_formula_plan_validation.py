@@ -38,6 +38,38 @@ class FormulaPlanValidationTests(unittest.TestCase):
         result = parse_formula_plan(raw)
         self.assertEqual(result.actions[0].formula, plan()['actions'][0]['formula'])
 
+    def test_parentheses_must_balance_in_order_outside_quotes(self):
+        for formula in ('=SUM(A2))', '=SUM((A2)', '=)A2(', '=SUM(A2&"("))',
+                        "=SUM('자료)'!A2"):
+            with self.subTest(formula=formula):
+                payload = plan()
+                payload['actions'][0]['formula'] = formula
+                with self.assertRaisesRegex(ValidationError, '괄호'):
+                    parse_formula_plan(json.dumps(payload))
+
+    def test_quoted_parentheses_and_escaped_quotes_are_preserved(self):
+        for formula in ('=IF(A2,"앞""(","뒤")', "=SUM('자료'')팀'!A2)",
+                        """=IF(A2,"'(')","")"""):
+            with self.subTest(formula=formula):
+                payload = plan()
+                payload['actions'][0]['formula'] = formula
+                result = parse_formula_plan(json.dumps(payload))
+                self.assertEqual(result.actions[0].formula, formula)
+
+    def test_single_quoted_argument_repair_preserves_literal_parentheses(self):
+        payload = plan()
+        payload['actions'][0]['formula'] = "=IF(A2,'(', '')"
+        result = parse_formula_plan(json.dumps(payload))
+        self.assertEqual(result.actions[0].formula, '=IF(A2,"(", "")')
+
+    def test_unterminated_quotes_cannot_hide_closing_parentheses(self):
+        for formula in ('=A2&"text))', "=A2+'자료))"):
+            with self.subTest(formula=formula):
+                payload = plan()
+                payload['actions'][0]['formula'] = formula
+                with self.assertRaisesRegex(ValidationError, '따옴표'):
+                    parse_formula_plan(json.dumps(payload))
+
 
 class FormulaPlanErrorTests(unittest.IsolatedAsyncioTestCase):
     async def test_actual_row_mismatch_reports_model_error_without_preview(self):
@@ -76,6 +108,31 @@ class FormulaPlanRetryTests(unittest.IsolatedAsyncioTestCase):
     def responses(self, *values):
         self.runtime.respond.side_effect = [SimpleNamespace(content=json.dumps(value) if isinstance(value, dict) else value)
                                            for value in values]
+
+    async def test_only_a_balanced_retry_can_reach_preview(self):
+        invalid = plan()
+        invalid['actions'][0]['formula'] = '=SUM(A2))'
+        missing_close = plan()
+        missing_close['actions'][0]['formula'] = '=SUM(A2'
+        for retry, status in ((missing_close, 'FAILED'), (self.valid, 'PREVIEW_READY')):
+            with self.subTest(status=status):
+                self.runtime.respond.reset_mock()
+                self.responses(invalid, retry)
+                job = FormulaJob(source=self.source)
+                job_id = self.source.formula_job_id
+                result = await plan_formula_job(job_id, {str(job_id): job}, self.runtime)
+                self.assertEqual(self.runtime.respond.await_count, 2)
+                errors = self.runtime.respond.call_args.args[1]['validation_errors']
+                self.assertIn('괄호', errors[0]['msg'])
+                self.assertEqual(result['status'], status)
+                self.assertIsNone(result['approved_preview_id'])
+                self.assertIsNone(result['result'])
+                if status == 'FAILED':
+                    self.assertIsNone(result['preview'])
+                    self.assertTrue(result['error'])
+                else:
+                    self.assertEqual(result['preview']['plan']['actions'][0]['formula'],
+                                     retry['actions'][0]['formula'])
 
     async def test_trailing_prose_is_regenerated_with_same_inputs_and_correlated_errors(self):
         self.responses(json.dumps(self.valid)+'\n\n그건 정상임', self.valid)
