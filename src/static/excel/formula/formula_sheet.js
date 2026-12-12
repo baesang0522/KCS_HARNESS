@@ -40,10 +40,19 @@
             var wanted = name.trim().toLowerCase();
             var matches = sheets.items.filter(function (sheet) { return sheet.name.toLowerCase() === wanted; });
             if (!matches.length) matches = sheets.items.filter(function (sheet) { return sheet.name.toLowerCase().startsWith(wanted); });
-            if (matches.length !== 1) throw new Error("참조 시트 ‘" + name + "’를 하나로 확인하지 못했습니다. 시트 이름을 지정하세요: " +
-                (matches.length ? matches : sheets.items).map(function (sheet) { return sheet.name; }).join(", "));
+            if (matches.length !== 1) {
+                var error = new Error("참조 시트 ‘" + name + "’를 하나로 확인하지 못했습니다. 정확한 시트 이름을 알려주세요. " +
+                    (matches.length ? matches : sheets.items).map(function (sheet) { return sheet.name; }).join(", "));
+                error.referenceSheetName = name;
+                throw error;
+            }
             var sheet = matches[0];
-            if (sheet.id === sourceId || seen.has(sheet.id)) continue;
+            if (sheet.id === sourceId) {
+                var conflict = new Error("현재 선택한 시트가 참조 시트예요. 비교할 원본 시트에서 입력 범위를 선택해 주세요.");
+                conflict.needsRange = true;
+                throw conflict;
+            }
+            if (seen.has(sheet.id)) continue;
             seen.add(sheet.id); references.push(await readReferenceSheet(context, sheet));
         }
         return references;
@@ -77,7 +86,9 @@
 
             var inputs = target && target.input_columns || [];
             if (inputs.length > 20 || (!inputs.length && range.columnCount > 20)) {
-                throw new Error("수식 작업은 최대 20열 범위를 선택하세요.");
+                var error = new Error("수식 작업은 최대 20열 범위를 선택하세요.");
+                error.needsRange = true;
+                throw error;
             }
 
             var sampleSize = Math.min(20, range.rowCount);

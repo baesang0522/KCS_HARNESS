@@ -4,7 +4,7 @@
         var handlers = {}, offer = null;
         function reset() { if (offer) offer.disable(); offer = null; }
         return {
-            open: function () {}, reset: reset,
+            open: function () {}, reset: reset, ask: messages.ask,
             showPreview: function (instruction, selection, preview, target) {
                 reset();
                 var text = '수식 적용 예정 · ' + target.row_count.toLocaleString() + '행\n입력: ' + (selection.input_columns || []).map(function (c) { return c.header; }).join(', ') + ' · ' + selection.address + '\n저장 위치: ' + target.address + '\n요청: ' + instruction + '\n아직 셀은 변경하지 않았어. 적용하면 수식을 계산한 뒤 결과값으로 저장해. 실제 계산 오류는 적용 중 검사해.';
