@@ -82,6 +82,70 @@ test('single-result relocation preserves planned row count within a larger input
 });
 
 
+test('partial standalone output does not extend the table or fill unapproved rows',async()=>{
+    for (const count of [1,11]) {
+        const h=createHost({rows:253,tableColumns:['A','B'],autoFillTable:true});
+        h.load('formula/formula_sheet.js');
+        h.selected=h.range(1,0,count,2);
+        const api=h.window.formulaSheet, selection=await api.readFormulaContext();
+        const preview=plan(count);
+        const output=await api.prepareFormulaPreview(preview,selection);
+        const action=preview.plan.actions[0];
+        action.target_range=output.target_range || output.target_ranges[0];
+        action.anchor_cell=output.anchor_cell || output.anchor_cells[0];
+        const result=await api.applyFormulaPreview(preview,selection);
+        assert.equal(h.formulaAt(count+1,2),'');
+        assert.equal(h.context.workbook.worksheets.getItem('sheet').tables.items[0].getRange().columnCount,2);
+        assert.equal(result.targets[0].column_start,3);
+        assert.equal(h.valueCopies[0].n,count);
+        assert.equal(h.formulaAt(1,3),'');
+    }
+});
+
+test('planned and fallback outputs skip table edges, and approval checks the current layout',async()=>{
+    const h=createHost({rows:253,tableColumns:['A','B','C'],autoFillTable:true});
+    h.load('formula/formula_sheet.js');
+    const api=h.window.formulaSheet;
+    h.selected=h.range(1,0,11,2);
+    const selection=await api.readFormulaContext();
+    const preview=plan(11);
+    assert.equal((await api.prepareFormulaPreview(preview,selection)).target_range,'E2:E12');
+    h.occupied.set('1,2',{value:'사용자 값'});
+    assert.equal((await api.prepareFormulaPreview(preview,selection)).target_range,'E2:E12');
+    const changed=plan(11,['E']);
+    const table=h.context.workbook.worksheets.getItem('sheet').tables.items[0];
+    table.columns.items.push({id:'3'});
+    await assert.rejects(api.applyFormulaPreview(changed,selection),/결과 범위가 바뀌/);
+    assert.equal(h.writes.length,0);
+    assert.equal(h.occupied.get('1,2').value,'사용자 값');
+});
+
+test('table boundaries are checked again after recording write evidence',async()=>{
+    const h=createHost({rows:253,tableColumns:['A','B'],autoFillTable:true});
+    h.load('formula/formula_sheet.js');
+    const table=h.context.workbook.worksheets.getItem('sheet').tables.items[0];
+    const partial={...h.selection,row_count:11,address:'Sheet1!A2:B12'};
+    const api=h.window.formulaSheet;
+    await assert.rejects(api.prepareFormulaPreview(plan(11,['C','D']),partial),/표/);
+    await assert.rejects(api.applyFormulaPreview(plan(11,['D']),partial,null,async()=>{
+        table.columns.items.push({id:'2'});
+    }),/표/);
+    assert.equal(h.writes.length,0);
+});
+
+test('partial table overwrite cannot propagate and linked whole-column extension still works',async()=>{
+    const h=createHost({rows:253,tableColumns:['A','B','C'],autoFillTable:true});
+    h.load('formula/formula_sheet.js');
+    const api=h.window.formulaSheet;
+    const partial={...h.selection,row_count:11,address:'Sheet1!A2:B12'};
+    h.selected=h.range(1,2,11,1);
+    await assert.rejects(api.readFormulaTarget(plan(11),partial),/표/);
+    const workspace={...h.selection,workspace_id:'work',table_id:'table'};
+    const result=await api.prepareFormulaPreview(plan(253,['D']),workspace);
+    assert.equal(result.target_ranges[0],'D2:D254');
+    assert.equal(h.writes.length,0);
+});
+
 test('table automatic calculated-column fill completes all 3092 rows without rewriting later batches',async()=>{
     const h=createHost({rows:3092,tableColumns:['상호','참고','분석대상여부'],autoFillTable:true});
     h.load('formula/formula_sheet.js');
