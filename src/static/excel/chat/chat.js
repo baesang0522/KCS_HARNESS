@@ -231,7 +231,8 @@
                     }
                     pendingRequest = Object.assign({}, run.request, {
                         advice_requested: !!advice,
-                        message: value, workspace: context, review_sheets: reviewSheets
+                        message: value, workspace: context, review_sheets: reviewSheets,
+                        formula_question: !context && options.getFormulaQuestion ? options.getFormulaQuestion() : undefined
                     });
                 } else {
                     run.request = pendingRequest;

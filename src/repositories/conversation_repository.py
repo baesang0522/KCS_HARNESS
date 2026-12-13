@@ -26,6 +26,7 @@ class StoredTurn:
     failure_type: type[ServiceError] | None = None
     model_question: str | None = None
     model_answer: str | None = None
+    formula_question: dict | None = None
 
     def model_history(self):
         """화면에는 원문 답변을 보존하고 다음 추론에는 조회 위치만 전달한다."""

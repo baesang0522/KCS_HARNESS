@@ -79,6 +79,8 @@ def decision_action(decision, workspace):
             action["instruction"] = decision.formula_instruction
         if decision.task_type == "formula" and workspace:
             action.update(workspace_id=str(workspace["workspace_id"]), column_ids=decision.formula_column_ids)
+    elif decision.intent == "formula_reply":
+        action = decision.formula_reply.model_dump()
     elif decision.intent == "formula_output":
         action = decision.formula_output_action.model_dump(mode="json")
     elif decision.intent == "document":
@@ -107,12 +109,14 @@ def decision_action(decision, workspace):
 
 
 async def process_chat(*, runtime, repository, formula_jobs: dict, operation_jobs: dict, conversation_id: str,
-                       request_id: str, message: str, workspace=None, advice_requested: bool = False, review_sheets=None) -> dict:
+                       request_id: str, message: str, workspace=None, advice_requested: bool = False, review_sheets=None,
+                       formula_question=None) -> dict:
     async with repository.edit(conversation_id) as conversation:
         for turn in conversation.turns:
             if turn.request_id == request_id:
                 if (turn.question != message or turn.request_context != workspace
-                        or turn.advice_requested != advice_requested or turn.review_sheets != (review_sheets or [])):
+                        or turn.advice_requested != advice_requested or turn.review_sheets != (review_sheets or [])
+                        or turn.formula_question != formula_question):
                     raise ConflictError("같은 요청 ID에 다른 질문 또는 작업 대상이 전달됐습니다.")
 
                 if turn.failure_type:
@@ -148,6 +152,8 @@ async def process_chat(*, runtime, repository, formula_jobs: dict, operation_job
                 from services.agent_runs.service import active_context
                 context["agent_run"] = active_context(conversation, workspace)
                 context["user_request"] = message
+                if formula_question and not workspace:
+                    context["formula_question"] = formula_question
                 decision, reasoning = await route_request(runtime, messages, task_context=context,
                     log_context={"conversation_id": conversation_id, "request_id": request_id},
                     pdf_documents=conversation.documents)
@@ -177,6 +183,7 @@ async def process_chat(*, runtime, repository, formula_jobs: dict, operation_job
         await conversation.save_turn(StoredTurn(
             request_id=request_id, question=message, answer=answer, reasoning=reasoning,
             ui_action=action, request_context=workspace, review_sheets=review_sheets or [], advice_requested=advice_requested,
+            formula_question=formula_question,
             model_question=history_summary(context), model_answer=history_summary(context),
         ))
         if decision.intent == "start_task":
@@ -189,7 +196,10 @@ async def process_chat(*, runtime, repository, formula_jobs: dict, operation_job
             state.task_type, state.pending_intent, state.phase = workspace["task_type"], None, "WORKSPACE_READY"
             state.active_formula_job_id = None
 
-        elif decision.intent == "clarify" and not workspace:
+        elif decision.intent == "formula_reply" and decision.formula_reply.action == "cancel":
+            state.active_formula_job_id = state.pending_intent = state.task_type = None
+            state.phase = "IDLE"
+        elif decision.intent == "clarify" and not workspace and not formula_question:
             state.pending_intent = state.pending_intent or message
             state.phase = "WAITING_TASK_TYPE"
 

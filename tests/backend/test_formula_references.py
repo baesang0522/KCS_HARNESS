@@ -27,6 +27,37 @@ def plan(formula):
 
 
 class FormulaReferenceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_formula_reply_is_scoped_to_pending_chat_and_checked_on_replay(self):
+        from langchain_core.messages import AIMessage
+        from services.chat.service import process_chat
+        from repositories.conversation_repository import MemoryConversationRepository
+        from services.errors import ConflictError
+        from api.schemas import ChatRequest, ChatResponse
+
+        repository = MemoryConversationRepository()
+        cid = await repository.create()
+        question = dict(instruction='두 시트를 비교해줘', question='어떤 기준 시트인가요?',
+                        kind='reference_sheet', address='Sheet1!A2:A4', reference_sheet_names=['거래처'])
+        payload = ChatRequest(conversation_id=cid, request_id=uuid4(), message='거래처_ref 시트로 해줘',
+                              formula_question=question)
+        self.assertNotIn('reply_to_formula', [t.name for t in build_request_tools({})])
+        calls = []
+        async def respond(messages):
+            calls.append(json.loads(messages[1].content)['task_context']['formula_question'])
+            return AIMessage(content='', tool_calls=[dict(name='reply_to_formula', id='id',
+                args=dict(action='continue', reference_sheet='거래처_ref'))])
+        model = SimpleNamespace(bind_tools=lambda *args, **kwargs: SimpleNamespace(ainvoke=respond))
+        args = dict(runtime=SimpleNamespace(model=model, tools_prompt='test'), repository=repository,
+                    formula_jobs={}, operation_jobs={}, **payload.model_dump(mode='json'))
+        result = await process_chat(**args)
+        action = ChatResponse.model_validate(result).ui_action
+        self.assertEqual((action.type, action.reference_sheet), ('formula_reply', '거래처_ref'))
+        self.assertEqual(await process_chat(**args), result)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]['address'], 'Sheet1!A2:A4')
+        with self.assertRaises(ConflictError):
+            await process_chat(**dict(args, formula_question=None))
+
     def test_unconnected_new_output_uses_excel_selection_and_keeps_reference(self):
         start = next(t for t in build_request_tools({}) if t.name == 'start_task')
         for output in [{'mode': 'new'}, {'mode': 'new', 'name': '일치여부'}]:

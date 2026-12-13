@@ -1,4 +1,4 @@
-from services.chat.actions import DocumentAction, WorkspaceAction, FormulaOutputAction, ReviewSheetContext
+from services.chat.actions import FormulaQuestion, FormulaReplyAction, DocumentAction, WorkspaceAction, FormulaOutputAction, ReviewSheetContext
 from uuid import UUID
 from typing import Annotated, Literal
 from services.similarity import SimilaritySettings
@@ -15,6 +15,7 @@ class ChatRequest(BaseModel):
     workspace: WorkspaceContext | None = None
     review_sheets: list[ReviewSheetContext] = Field(default_factory=list)
     advice_requested: bool = False
+    formula_question: FormulaQuestion | None = None
 
     @field_validator("message")
     @classmethod
@@ -95,6 +96,7 @@ UIAction = Annotated[
     | ChangeScopeAction
     | AgentAction
     | WorkspaceAction
+    | FormulaReplyAction
     | FormulaOutputAction
     | DocumentAction,
     Field(discriminator="type"),

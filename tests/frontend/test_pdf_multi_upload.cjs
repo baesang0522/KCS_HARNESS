@@ -48,7 +48,7 @@ async function setup(useTaskpane = false) {
         h.window.createWorkspaceController=()=>({reset(){},dismiss(){},cancelPending(){},setBusy(){},
             referenceTarget:()=>null,isProcessing:()=>false,context:async()=>null});
         h.window.createFormulaUI=()=>({});
-        h.window.createFormulaController=()=>({reset(){},dismiss(){},setBusy(){}});
+        h.window.createFormulaController=()=>({pendingQuestion:()=>null,reset(){},dismiss(){},setBusy(){}});
         h.window.createReviewPreprocess=()=>({reset(){}});
         h.window.createAgentController=()=>({async load(){},flush(){},detach(){}});
         h.load('taskpane.js');await h.initializing;

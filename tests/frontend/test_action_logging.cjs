@@ -16,12 +16,13 @@ test('taskpane forwards the chat origin to operation configuration and formula s
         cancelPending(){},configure:async (operation, origin)=>seen.push({operation,origin}),previewOperation:async()=>{}
     });
     h.window.createFormulaUI = () => ({});
-    h.window.createFormulaController = () => ({dismiss(){},openAndSelect:(instruction,scope)=>seen.push({instruction,scope})});
+    h.window.createFormulaController = () => ({pendingQuestion:()=>null,dismiss(){},openAndSelect:(instruction,scope)=>seen.push({instruction,scope})});
     h.window.createInvestigationController = () => ({reviewContext: async () => []});
     h.window.createReviewPreprocess = () => ({});
     h.window.createDocumentsController = () => ({});
     h.window.createAgentController = () => ({});
     h.load('taskpane.js');
+    assert.equal(chatOptions.beforeAction({type:'formula_reply',action:'cancel'}), undefined);
     const operation = {kind:'preprocess',column_ids:['in'],rules:[{operation:'trim'}]};
     await chatOptions.handleUIAction({type:'configure_operation',operation},'공백 제거','chat-1');
     await chatOptions.handleUIAction({type:'confirm_selection',task_type:'formula',workspace_id:'work',column_ids:['in']},'두 배','chat-2');

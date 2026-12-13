@@ -1,5 +1,5 @@
 from typing import Literal
-from services.chat.actions import DocumentAction, WorkspaceAction, FormulaOutputAction
+from services.chat.actions import FormulaReplyAction, DocumentAction, WorkspaceAction, FormulaOutputAction
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
 
@@ -16,9 +16,10 @@ from services.workspace import resolve_columns
 
 class RequestDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    intent: Literal["general", "start_task", "clarify", "task_followup", "operation", "similarity", "recommendation", "cleaning_help", "group_review", "investigation", "scope", "agent", "workspace_action", "document", "formula_output"]
+    intent: Literal["general", "start_task", "clarify", "task_followup", "operation", "similarity", "recommendation", "cleaning_help", "group_review", "investigation", "scope", "agent", "workspace_action", "document", "formula_reply", "formula_output"]
     document_action: DocumentAction | None = None
     workspace_action: WorkspaceAction | None = None
+    formula_reply: FormulaReplyAction | None = None
     formula_output_action: FormulaOutputAction | None = None
     formula_output: FormulaOutput | None = None
     goal: str | None = Field(default=None, min_length=1, max_length=8000)
@@ -40,7 +41,10 @@ class RequestDecision(BaseModel):
     def validate_decision(self, info: ValidationInfo):
         if self.code_grouping_request is not None and (self.intent != "agent" or self.resume_agent):
             raise ValueError("대표 부호 연결 지시는 새 조사 목표에만 지정하세요.")
-        for intent, payload in [("document", self.document_action), ("workspace_action", self.workspace_action), ("formula_output", self.formula_output_action)]:
+        for intent, payload in [
+            ("formula_reply", self.formula_reply), ("document", self.document_action),
+            ("workspace_action", self.workspace_action), ("formula_output", self.formula_output_action),
+        ]:
             if (self.intent == intent) != (payload is not None):
                 raise ValueError("요청 종류와 실행 설정이 일치하지 않습니다.")
         if self.formula_output is not None and (self.intent != "start_task" or self.task_type != "formula"):
