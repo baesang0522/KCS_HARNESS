@@ -15,6 +15,7 @@
         var inputScope = null;
         var writeAttempted = false;
         var startTimer = null;
+        var pending = null;
 
         async function useTarget(target, run) {
             var revised = JSON.parse(JSON.stringify(preview));
@@ -50,20 +51,36 @@
         }
 
         function clarifySelection(question, kind, source, unresolvedName) {
-            ui.setStatus("");
-            ui.ask(question, function (answer) {
-                if (kind === "reference_sheet") {
-                    var names = inputScope.reference_sheet_names || [];
-                    inputScope.reference_sheet_names = unresolvedName ? names.map(function (name) {
-                        return name === unresolvedName ? answer.trim() : name;
-                    }) : names.concat(answer.trim());
+            pending = {
+                source: source,
+                context: {
+                    instruction: instruction, question: question, kind: kind,
+                    address: source && source.address, unresolved_name: unresolvedName,
+                    reference_sheet_names: inputScope.reference_sheet_names || []
                 }
-                if (kind === "range") useWorkspace = false;
-                if (formulaJob) instruction += "\n" + question + "\n" + answer;
-                else if (unresolvedName) instruction += "\n참조 시트 ‘" + unresolvedName + "’의 정확한 이름: " + answer.trim();
-                selection = formulaJob = null;
-                return selectAndPlan(source);
-            });
+            };
+            ui.setStatus("");
+            options.complete(question);
+        }
+
+        function reply(action, answer, originRequestId) {
+            if (!pending) throw new Error("이어갈 수식 질문이 없습니다. 수식을 다시 요청해 주세요.");
+            var context = pending.context, source = pending.source;
+            pending = null;
+            selection = formulaJob = null;
+            if (action.action === "cancel") return;
+            if (action.reference_sheet) {
+                var names = context.reference_sheet_names;
+                inputScope.reference_sheet_names = context.unresolved_name ? names.map(function (name) {
+                    return name === context.unresolved_name ? action.reference_sheet : name;
+                }) : names.concat(action.reference_sheet);
+            }
+            // Excel의 후보 목록 전체를 계획 지시에 반복해서 덧붙이지 않는다.
+            var question = context.unresolved_name ? "참조 시트 ‘" + context.unresolved_name + "’의 정확한 이름" : context.question;
+            instruction += "\n" + question + "\n" + answer;
+            inputScope.origin_request_id = originRequestId;
+            if (action.action === "reselect" || !source) return selectSource();
+            return selectAndPlan(source);
         }
 
         async function selectAndPlan(source) {
@@ -111,11 +128,7 @@
                     var question = formulaJob.clarification || "작업에 필요한 정보를 알려주세요.";
                     if (standalone) {
                         var kind = formulaJob.preview && formulaJob.preview.plan.clarification_input;
-                        // 질문 종류가 없는 기존 계획은 명시적인 참조 시트 이름 질문만 구분한다.
-                        if (!kind && /(?:참조|비교할|기준).*?시트\s*(?:의\s*)?(?:이름|명)|reference sheet name/i.test(question)) {
-                            kind = "reference_sheet";
-                        }
-                        clarifySelection(question, kind, kind === "reference_sheet" || kind === "other" ? selection : null);
+                        clarifySelection(question, kind, selection);
                     } else options.complete(question);
                     return;
                 }
@@ -134,7 +147,7 @@
                     var stopped = await failPreview("수식 계획 생성을 중지했습니다. 셀은 변경하지 않았습니다.");
                     options.complete(stopped, formulaJob && {kind: "formula", job_id: formulaJob.formula_job_id, status: "FAILED"});
                 } else if (standalone && error.referenceSheetName) {
-                    clarifySelection(error.message, "reference_sheet", source, error.referenceSheetName);
+                    clarifySelection(error.message, "reference_sheet", error.formulaSource || source, error.referenceSheetName);
                 } else if (standalone && !selection && (error.needsRange || error.code === "InvalidSelection")) {
                     clarifySelection((error.needsRange ? error.message : "원본 시트에서 연속된 입력 범위를 선택해 주세요.") + " 선택한 뒤 알려주세요.", "range");
                 } else {
@@ -260,6 +273,8 @@
             } finally { options.setBusy(false); }
         }});
         return {
+            pendingQuestion: function () { return pending && pending.context; },
+            reply: reply,
             changeOutput: async function (action) {
                 if (!formulaJob || formulaJob.formula_job_id !== action.formula_job_id || !preview || applied || writeAttempted) throw new Error('변경할 수식 미리보기가 없어. 작업을 다시 요청해 줘.');
                 options.setBusy(true);
@@ -275,8 +290,9 @@
                     throw new Error(await failPreview(error.message));
                 } finally { options.setBusy(false); }
             },
-            dismiss: function () { window.clearTimeout(startTimer); ui.reset(); },
+            dismiss: function () { window.clearTimeout(startTimer); pending = null; ui.reset(); },
             openAndSelect: function (value, scope) {
+                pending = null;
                 instruction = value;
                 inputScope = scope || {};
                 if (inputScope && inputScope.output && inputScope.output.name) instruction += "\n결과 열 이름: " + inputScope.output.name;
@@ -292,6 +308,7 @@
             },
             reset: function () {
                 window.clearTimeout(startTimer);
+                pending = null;
                 instruction = "";
                 inputScope = null;
                 selection = formulaJob = preview = targetSnapshot = null;

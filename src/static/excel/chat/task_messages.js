@@ -71,7 +71,7 @@
             busy: function () { controls.forEach(function (update) { update(); }); },
             reset: function () { if (current) current.disable(); inputRequest = null; controls.forEach(function (update) { update(true); }); controls.clear(); },
             ask: function (text, callback) { inputRequest = callback; say(text); },
-            command: async function (text) {
+            command: async function (text, pendingFormula) {
                 if (inputRequest) {
                     var callback = inputRequest; inputRequest = null;
                     chat.appendMessage('user', text);
@@ -79,6 +79,7 @@
                     else await callback(text);
                     return true;
                 }
+                if (pendingFormula) return false;
                 var action = /^(적용|적용해|적용해줘|적용해 줘|반영해줘|반영해 줘)[.!]?$/u.test(text) ? 'apply' : /^(취소|취소해|취소해줘|취소해 줘)[.!]?$/u.test(text) ? 'cancel' : null;
                 if (!action) return false;
                 if (current) await current.run(action);

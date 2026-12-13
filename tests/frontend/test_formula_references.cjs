@@ -59,7 +59,7 @@ function comparisonFixture(question, clarificationInput, previous = previousResu
   beginRequest:() => ({controller:new AbortController()}), checkRequest(){}, endRequest(){}, setBusy(){},
   complete:text => dom.messages.say(text),
  });
- return {h, ref, dom, jobs, calls, start:async (instruction, scope) => {
+ return {h, ref, dom, jobs, calls, controller, start:async (instruction, scope) => {
   controller.openAndSelect(instruction, scope);
   await timer();
  }};
@@ -68,26 +68,58 @@ function comparisonFixture(question, clarificationInput, previous = previousResu
 const instruction = 'Sheet1과 거래처검토의 해외공급자부호를 비교해서 같으면 Y, 아니면 N을 새 열에 써줘';
 const question = 'Sheet1에서 비교할 해외공급자부호 데이터 범위를 선택해 줘.';
 
+test('a sheet clarification lets chat interpret the answer and pins the original selection', async () => {
+ const {h, dom, jobs, start, controller} = comparisonFixture();
+ h.selected = h.range(1, 0, 3, 1);
+ await start(instruction, {reference_sheet_names:['거래처검토'], output:{mode:'new',name:'일치여부'}});
+ const reply = '거래처검토_ref 시트로 해줘';
+ assert.equal(await dom.messages.command(reply), false);
+ assert.equal(jobs.length, 0);
+ assert.equal(controller.pendingQuestion().address, 'Sheet1!A2:A4');
+ h.selected = h.range(5, 2, 1, 1);
+ await controller.reply({action:'continue', reference_sheet:'거래처검토_ref'}, reply, 'reply-1');
+ assert.equal(jobs[0].address, 'Sheet1!A2:A4');
+ assert.equal(jobs[0].origin_request_id, 'reply-1');
+ assert.deepEqual(jobs[0].reference_sheets.map(s => s.sheet_name), ['거래처검토_ref']);
+ assert.equal(controller.pendingQuestion(), null);
+ assert.equal(h.writes.length, 0);
+});
+
+test('cancelling or switching tasks discards the pending question without planning', async () => {
+ for (const cancel of [true, false]) {
+  const {h, dom, jobs, start, controller} = comparisonFixture();
+  h.selected = h.range(1, 0, 3, 1);
+  await start(instruction, {reference_sheet_names:['거래처검토']});
+  assert.equal(await dom.messages.command(cancel ? '취소해줘' : '새 조사', true), false);
+  if (cancel) controller.reply({action:'cancel'}, '취소해줘');
+  else controller.dismiss();
+  assert.equal(controller.pendingQuestion(), null);
+  assert.throws(() => controller.reply({action:'continue'}, '늦은 답변'), /이어갈 수식/);
+  assert.equal(jobs.length, 0);
+  assert.equal(h.writes.length, 0);
+ }
+});
+
 test('standalone comparison keeps the source request and new column through clarification and preview', async () => {
- const {h, ref, dom, jobs, calls, start} = comparisonFixture(question);
+ const {h, ref, dom, jobs, calls, start, controller} = comparisonFixture(question);
  h.selected = h.range(1, 0, 3, 21);
  await start(instruction, {reference_sheet_names:['거래처검토'], output:{mode:'new', name:'일치여부'}});
  assert.match(dom.chatText(), /20열 범위를 선택/);
  assert.equal(jobs.length, 0);
  h.selected = h.range(1, 0, 3, 1);
- assert.equal(await dom.messages.command('선택했어'), true);
+ await controller.reply({action:'reselect'}, '선택했어');
  assert.match(dom.chatText(), /거래처검토_ref.*거래처검토_second/);
  assert.equal(jobs.length, 0);
  h.selected.worksheet = ref;
- assert.equal(await dom.messages.command('거래처검토_ref'), true);
+ await controller.reply({action:'reselect', reference_sheet:'거래처검토_ref'}, '원본을 다시 선택했고 거래처검토_ref랑 비교해줘');
  assert.match(dom.chatText(), /원본 시트에서 입력 범위를 선택/);
  assert.equal(jobs.length, 0);
  h.selected = h.range(1, 0, 3, 1);
- assert.equal(await dom.messages.command('원본 범위를 선택했어'), true);
+ await controller.reply({action:'reselect'}, '원본 범위를 선택했어');
  assert.ok(dom.chatText().includes(question));
  assert.equal(dom.action('적용'), undefined);
  h.selected = h.range(1, 0, 2, 1);
- assert.equal(await dom.messages.command('A2:A3를 선택했어'), true);
+ await controller.reply({action:'reselect'}, 'A2:A3를 선택했어');
  assert.deepEqual(jobs.map(job => job.address), ['Sheet1!A2:A4','Sheet1!A2:A3']);
  for (const job of jobs) {
   assert.ok(job.instruction.includes(instruction));
@@ -104,13 +136,13 @@ test('standalone comparison keeps the source request and new column through clar
 
 for (const output of [{mode:'new'}, undefined]) {
  test('selected comparison source survives range clarification with output ' + JSON.stringify(output), async () => {
-  const {h, dom, jobs, start} = comparisonFixture(question);
+  const {h, dom, jobs, start, controller} = comparisonFixture(question);
   h.selected = h.range(1, 0, 3, 1);
   await start(instruction, {output, reference_sheet_names:['거래처검토_ref']});
   assert.equal(jobs[0].address, 'Sheet1!A2:A4');
   assert.deepEqual(jobs[0].samples.map(row => row.cells[0]), ['SUP1','SUP2','SUP3']);
   h.selected = h.range(1, 0, 2, 1);
-  assert.equal(await dom.messages.command('범위를 정정했어'), true);
+  await controller.reply({action:'reselect'}, '범위를 정정했어');
   assert.equal(jobs[1].address, 'Sheet1!A2:A3');
   for (const job of jobs) assert.deepEqual(job.reference_sheets.map(s => s.sheet_name), ['거래처검토_ref']);
   assert.ok(dom.action('적용'));
@@ -128,24 +160,24 @@ test('explicit previous result remains the source even with a new output', async
 });
 
 test('a missing previous result asks for a source before planning', async () => {
- const {h, dom, jobs, start} = comparisonFixture(null, null, null);
+ const {h, dom, jobs, start, controller} = comparisonFixture(null, null, null);
  await start('직전 결과로 다시 비교해 줘', {use_previous_result:true});
  assert.equal(jobs.length, 0);
  assert.match(dom.chatText(), /직전 수식의 단일 결과 범위/);
  h.selected = h.range(1, 0, 3, 1);
- await dom.messages.command('원본 범위를 선택했어');
+ await controller.reply({action:'reselect'}, '원본 범위를 선택했어');
  assert.equal(jobs[0].address, 'Sheet1!A2:A4');
  assert.equal(h.writes.length, 0);
 });
 
 for (const input of ['reference_sheet', undefined]) {
  test('first reference sheet answer supplies its actual Excel table and keeps the original range (' + input + ')', async () => {
-  const {h, dom, jobs, start} = comparisonFixture(input ? '기준 목록은 어디에 있어?' : '참조할 시트 이름은 무엇인가요?', input);
+  const {h, dom, jobs, start, controller} = comparisonFixture(input ? '기준 목록은 어디에 있어?' : '참조할 시트 이름은 무엇인가요?', input);
   h.selected = h.range(1, 0, 3, 1);
   await start(instruction, {output:{mode:'new',name:'일치여부'}, reference_sheet_names:[]});
   assert.deepEqual(jobs[0].reference_sheets, []);
   h.selected = h.range(5, 2, 1, 1);
-  assert.equal(await dom.messages.command('거래처검토_ref'), true);
+  await controller.reply({action:'continue', reference_sheet:'거래처검토_ref'}, '거래처검토_ref');
   const job = jobs[1];
   assert.deepEqual(job.reference_sheets.map(s => s.sheet_name), ['거래처검토_ref']);
   assert.equal(job.reference_sheets[0].tables[0].data_address, "'거래처검토_ref'!A3:C102");
@@ -160,29 +192,29 @@ for (const input of ['reference_sheet', undefined]) {
 }
 
 test('a non-sheet answer matching a sheet name changes only the instruction', async () => {
- const {h, dom, jobs, start} = comparisonFixture('새 결과 열 이름은?', 'other');
+ const {h, dom, jobs, start, controller} = comparisonFixture('새 결과 열 이름은?', 'other');
  h.selected = h.range(1, 0, 3, 1);
  await start(instruction, {});
- await dom.messages.command('거래처검토_ref');
+ await controller.reply({action:'continue'}, '거래처검토_ref');
  assert.deepEqual(jobs[1].reference_sheets, []);
  assert.ok(jobs[1].instruction.includes('거래처검토_ref'));
 });
 
 test('an ambiguous additional reference can be corrected without losing the first reference or source', async () => {
- const {h, dom, jobs, start} = comparisonFixture('추가 기준 목록은?', 'reference_sheet');
+ const {h, dom, jobs, start, controller} = comparisonFixture('추가 기준 목록은?', 'reference_sheet');
  h.selected = h.range(1, 0, 3, 1);
  await start(instruction, {reference_sheet_names:['거래처검토_second']});
  h.selected = h.range(5, 2, 1, 1);
- await dom.messages.command('거래처검토');
+ await controller.reply({action:'continue', reference_sheet:'거래처검토'}, '거래처검토');
  assert.equal(jobs.length, 1);
- await dom.messages.command('거래처검토_ref');
+ await controller.reply({action:'continue', reference_sheet:'거래처검토_ref'}, '거래처검토_ref');
  assert.equal(jobs[1].address, 'Sheet1!A2:A4');
  assert.deepEqual(jobs[1].reference_sheets.map(s => s.sheet_name), ['거래처검토_second','거래처검토_ref']);
  assert.equal(h.writes.length, 0);
 });
 
 test('any resolved reference colliding with the selected source requires reselection', async () => {
- const {h, ref, dom, jobs, start} = comparisonFixture();
+ const {h, ref, dom, jobs, start, controller} = comparisonFixture();
  h.selected = h.range(1, 0, 3, 1);
  h.selected.worksheet = ref;
  await start(instruction, {reference_sheet_names:['거래처검토_second','거래처검토_r'], output:{mode:'new',name:'일치여부'}});
@@ -190,7 +222,7 @@ test('any resolved reference colliding with the selected source requires reselec
  assert.equal(h.writes.length, 0);
  assert.match(dom.chatText(), /원본 시트에서 입력 범위를 선택/);
  h.selected = h.range(1, 0, 3, 1);
- assert.equal(await dom.messages.command('원본 범위를 선택했어'), true);
+ await controller.reply({action:'reselect'}, '원본 범위를 선택했어');
  assert.equal(jobs.length, 1);
  assert.equal(jobs[0].address, 'Sheet1!A2:A4');
  assert.deepEqual(jobs[0].reference_sheets.map(s => s.sheet_name), ['거래처검토_second','거래처검토_ref']);

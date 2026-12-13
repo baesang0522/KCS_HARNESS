@@ -143,7 +143,9 @@ test('retry keeps request ID within this pane; new question changes it; saved se
 
 test('page bootstrap wires chat and formula callbacks before initialization', async () => {
     const h = createDOM(); let workspaceOptions, formulaOptions, imports=0, scopes=0, reviewRequest, scopeRequest, opened=0, resets=0;
-    const stub = {cancelPending() {}, isProcessing:()=>false, open:async()=>{opened++;}, dismiss() {}, reset() { resets++;this.referenceTarget=()=>null; }, setBusy() {}, context: async () => null, referenceTarget: () => null,
+    let question = null, formulaReply;
+    const stub = {pendingQuestion: () => question, reply: (...args) => { formulaReply = args; question = null; },
+        cancelPending() {}, isProcessing:()=>false, open:async()=>{opened++;}, dismiss() {}, reset() { resets++;this.referenceTarget=()=>null; }, setBusy() {}, context: async () => null, referenceTarget: () => null,
         openSourceColumns:async()=>{imports++;}, openScope:async()=>{scopes++;},
         changeScope:async(request,expected)=>{scopeRequest={request,expected};return "범위 변경 완료";},
         openGroups:async(column,request)=>{reviewRequest={column,request};},
@@ -159,6 +161,21 @@ test('page bootstrap wires chat and formula callbacks before initialization', as
     assert.equal(formulaOptions.validateSource, stub.validateFormulaSource);
     assert.equal(formulaOptions.getResultColumns, stub.formulaResultColumns);
     assert.equal(h.document.querySelector('.send').disabled, false);
+    const initialRequest = h.window.apiClient.requestJson;
+    question = {instruction:'기준 시트와 비교', question:'시트 이름은?', address:'Sheet1!A2:A4'};
+    let sent;
+    h.window.apiClient.requestJson = async (url, options) => {
+        if (url !== '/chat') return initialRequest(url, options);
+        sent = JSON.parse(options.body);
+        return {answer:'취소했어요.', ui_action:{type:'formula_reply', action:'cancel'}};
+    };
+    h.document.getElementById('message').value = '취소해줘';
+    await h.document.getElementById('composer').emit('submit');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(sent.formula_question.address, 'Sheet1!A2:A4');
+    assert.equal(sent.message, '취소해줘');
+    assert.deepEqual(formulaReply, [{type:'formula_reply', action:'cancel'}, '취소해줘', 'id']);
+    h.window.apiClient.requestJson = initialRequest;
     const button=h.document.getElementById('open-workspace');
     assert.equal(button.textContent,'작업 준비');
     assert.equal(h.document.getElementById('open-scope'),null);

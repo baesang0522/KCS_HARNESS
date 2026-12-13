@@ -10,11 +10,13 @@
     });
     var chat = window.createChatController({
         api: api, getWorkspace: function () { return workspace; }, closeTaskCards: function () { if (workspace) workspace.dismiss(); },
+        getFormulaQuestion: function () { return formula.pendingQuestion(); },
         getReviewSheets: function () { return investigation ? investigation.reviewContext() : []; },
         resetTasks: function () { if (messages) messages.reset(); if (workspace) workspace.reset(); if (formula) formula.reset(); updateWorkspaceButton(); },
         handleUIAction: handleAction, runAgent: function (action, request) { return agent.run(action, request); },
         beforeManualAction: function () { if (agent) agent.detach(); },
         beforeAction: function (action) {
+            if (action && action.type === 'formula_reply' && action.action === 'cancel') return;
             if (action && !['document_action', 'open_investigation'].includes(action.type)) return investigation.ensureSynced();
         },
         localCommand: localCommand,
@@ -61,7 +63,7 @@
         catch (error) { document.getElementById('notice').textContent = error.message; }
     });
     async function localCommand(text) {
-        if (await messages.command(text)) return true;
+        if (await messages.command(text, !!formula.pendingQuestion())) return true;
         if (/^(새 조사|새 조사 시작)[.!]?$/.test(text)) {
             await newTask(); return true;
         }
@@ -75,6 +77,8 @@
     }
     async function handleAction(action, instruction, originRequestId) {
         if (!action) return;
+        if (action.type === 'formula_reply') return formula.reply(action, instruction, originRequestId);
+        if (action.type === 'open_investigation' && formula.pendingQuestion()) formula.dismiss();
         if (action.type === 'open_investigation') { await investigation.open(); return; }
         if (action.type === 'open_cleaning_help') { messages.say('정제할 열과 원하는 결과를 채팅으로 알려줘. 데이터에 맞는 방법을 찾으려면 AI 정제 의견을 요청해 줘.'); return; }
         if (action.type === 'open_group_review') throw new Error('묶음 검토는 보류 중이야. 작업 범위는 채팅으로 지정할 수 있어.');

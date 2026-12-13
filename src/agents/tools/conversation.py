@@ -1,4 +1,6 @@
 """대화 응답·질문과 목표 실행 제어 도구."""
+from typing import Literal
+
 from langchain_core.tools import tool
 
 def build_conversation_tools(task_context: dict):
@@ -32,6 +34,22 @@ def build_conversation_tools(task_context: dict):
 
 
     @tool
+    def reply_to_formula(action: Literal["continue", "reselect", "cancel"],
+                         reference_sheet: str | None = None) -> dict:
+        """진행 중인 수식 질문에 답하거나 조건을 수정하면 continue, 입력을 다시 선택했으면 reselect, 취소하면 cancel.
+        참조 시트를 답할 때만 reference_sheet에 조사나 설명을 뺀 실제 시트명 하나를 넣는다.
+        독립된 새 요청은 해당 작업 도구로 보낸다."""
+        pending = task_context["formula_question"]
+        name = reference_sheet.strip() if reference_sheet else None
+        if action != "cancel" and pending.get("kind") == "reference_sheet" and not name:
+            raise ValueError("확인된 참조 시트명을 지정하거나 ask_user로 확인하세요.")
+        return {
+            "intent": "formula_reply",
+            "formula_reply": {"type": "formula_reply", "action": action, "reference_sheet": name or None},
+            "answer": "수식 준비를 취소했어요." if action == "cancel" else "답변을 반영해 수식 미리보기를 준비할게요.",
+        }
+
+    @tool
     def start_agent(goal: str, code_grouping_request: str | None = None) -> dict:
         """방법을 맡긴 목표형 요청을 현재 작업표에서 읽기·비교·사용자 확인으로 이어간다.
         단일 정제/수식/범위 변경에는 기존 도구를 사용한다. 기업 동일성을 자동 확정하지 않는다.
@@ -54,5 +72,5 @@ def build_conversation_tools(task_context: dict):
 
 
     return {item.name: item for item in [
-        answer_question, ask_user, start_agent, resume_agent
+        answer_question, ask_user, reply_to_formula, start_agent, resume_agent
     ]}

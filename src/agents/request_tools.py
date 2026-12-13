@@ -12,6 +12,8 @@ def build_request_tools(task_context: dict):
         **build_operations_tools(task_context),
     }
     tools = [available["answer_question"], available["ask_user"], available["start_task"], available["open_investigation"], available["review_document"]]
+    if task_context.get("formula_question") and not workspace:
+        tools.append(available["reply_to_formula"])
     if workspace and not task_context.get("agent_execution"):
         tools.extend([available["start_agent"], available["resume_agent"]])
     if workspace:

@@ -28,6 +28,23 @@ class WorkspaceAction(BaseModel):
     role: Literal["reference", "country_code", "party_code", "company_name", "declared_name", "trade_name", "model_spec"]
 
 
+class FormulaQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    instruction: str
+    question: str
+    kind: Literal["reference_sheet", "range", "other"] | None = None
+    address: str | None = None
+    reference_sheet_names: list[str] = Field(default_factory=list)
+    unresolved_name: str | None = None
+
+
+class FormulaReplyAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["formula_reply"]
+    action: Literal["continue", "reselect", "cancel"]
+    reference_sheet: str | None = None
+
+
 class FormulaOutputAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
     type: Literal["formula_output"]

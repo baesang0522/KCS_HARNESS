@@ -80,6 +80,7 @@ async def chat(payload: ChatRequest, request: Request):
                 workspace=workspace,
                 review_sheets=[item.model_dump(mode="json") for item in payload.review_sheets],
                 advice_requested=payload.advice_requested,
+                formula_question=payload.formula_question.model_dump() if payload.formula_question else None,
             )
     except Exception as error:
         log_chat(

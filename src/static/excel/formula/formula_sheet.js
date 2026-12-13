@@ -103,16 +103,19 @@
             usedSample.load("text");
             await context.sync();
 
-            return {
-                reference_sheets: await readReferenceSheets(context, referenceNames, sheet.id),
+            var source = {
+                worksheet_id: sheet.id, sheet_name: sheet.name, address: range.address,
+                row_start: range.rowIndex, column_start: range.columnIndex,
+                row_count: range.rowCount, column_count: range.columnCount
+            };
+            try {
+                source.reference_sheets = await readReferenceSheets(context, referenceNames, sheet.id);
+            } catch (error) {
+                if (error.referenceSheetName) error.formulaSource = source;
+                throw error;
+            }
+            return Object.assign(source, {
                 task_type: "formula",
-                worksheet_id: sheet.id,
-                sheet_name: sheet.name,
-                address: range.address,
-                row_start: range.rowIndex,
-                column_start: range.columnIndex,
-                row_count: range.rowCount,
-                column_count: range.columnCount,
                 workspace_id: inputs.length ? target.workspace_id : null,
                 table_id: inputs.length ? target.table_id : null,
                 workspace_task_type: inputs.length ? target.workspace_task_type : null,
@@ -131,7 +134,7 @@
                         return {cells: cells};
                     })
                 }
-            };
+            });
         });
     }
 
