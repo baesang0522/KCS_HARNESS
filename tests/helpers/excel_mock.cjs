@@ -124,7 +124,8 @@ function createHost({rows=90000, sourceColumns=2, tableColumns, data, autoFillTa
         };
         Object.defineProperty(x,'formulas',{set(value){assert.equal(value.length,1);pending.push(()=>{
             writeFormula({r,c,n:1,formula:value[0][0]});
-            if(autoFillTable && tableColumns && c<tableColumns.length && r===1)
+            if(autoFillTable && tableColumns && c===items.length && r===1) items.push({id:String(c),index:c});
+            if(autoFillTable && tableColumns && c<items.length && r===1)
                 writeFormula({r,c,n:rows,formula:value[0][0],autoFilled:true});
         });},get(){return loadedFormulas || [[formulaAt(r,c)]];}, configurable:true});
         x.worksheet=sheet;
@@ -134,10 +135,12 @@ function createHost({rows=90000, sourceColumns=2, tableColumns, data, autoFillTa
         getRangeByIndexes:range, getUsedRange:()=>range(0,0,rows+1,sourceColumns)};
     const selection=range(1,0,rows,sourceColumns);
     context.workbook={worksheets:{getItem:()=>sheet},getSelectedRange:()=>host.selected||selection};
+    const items=(tableColumns || []).map((name,index)=>({id:String(index),name,index}));
+    sheet.tables={items:[],load(){}};
     if (tableColumns) {
-        const items=tableColumns.map((name,index)=>({id:String(index),name,index}));
-        const table={getDataBodyRange:()=>range(1,0,rows,items.length),columns:{items,load(){}}};
-        sheet.tables={getItem:()=>table};
+        const table={id:'table',showHeaders:true,showTotals:false,getRange:()=>range(0,0,rows+1,items.length),
+            getDataBodyRange:()=>range(1,0,rows,items.length),columns:{items,load(){}}};
+        sheet.tables={getItem:()=>table,items:[table],load(){}};
     }
     const sandbox={window:{workspaceSheet:{requireExcel(){}}},Office:{context:{requirements:{isSetSupported:()=>true}}},
         Excel:{run:fn=>fn(context)},console,Map,Set};

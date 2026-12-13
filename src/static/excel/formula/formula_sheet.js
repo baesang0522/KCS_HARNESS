@@ -138,6 +138,45 @@
         });
     }
 
+    async function formulaTables(context, sheet, selection) {
+        sheet.tables.load("items/id,items/showHeaders,items/showTotals");
+        await context.sync();
+        var tables = sheet.tables.items.map(function (table) {
+            var range = table.getRange();
+            range.load("rowIndex,columnIndex,rowCount,columnCount");
+            return {
+                range: range, headers: table.showHeaders, totals: table.showTotals,
+                workspace: !!selection.workspace_id && String(table.id) === selection.table_id
+            };
+        });
+        if (tables.length) await context.sync();
+        return tables;
+    }
+
+    // Excel은 기준 수식 하나만 써도 표를 확장하고 계산 열 전체로 수식을 전파할 수 있다.
+    function canWriteFormula(target, tables) {
+        return tables.every(function (table) {
+            var range = table.range;
+            // bottom과 right는 각각 표 바로 아래 행과 바로 오른쪽 열이다.
+            var bottom = range.rowIndex + range.rowCount;
+            var right = range.columnIndex + range.columnCount;
+            var end = target.rowIndex + target.rowCount;
+            var wholeBody = target.rowIndex === range.rowIndex + (table.headers ? 1 : 0) &&
+                end === bottom - (table.totals ? 1 : 0);
+            // 연결된 작업표는 승인 후 새 열을 명시적으로 추가한다.
+            if (table.workspace) return wholeBody;
+            if (target.columnIndex < range.columnIndex || target.columnIndex > right ||
+                end <= range.rowIndex || target.rowIndex > bottom) return true;
+            return target.columnIndex < right && wholeBody;
+        });
+    }
+
+    function requireTableSafeTarget(target, tables) {
+        if (!canWriteFormula(target, tables)) {
+            throw new Error("Excel 표가 승인 범위 밖까지 자동으로 채워질 수 있어요. 표에서 한 열 이상 띄운 빈 열을 지정하거나 표의 데이터 행 전체를 선택해 주세요.");
+        }
+    }
+
     function inspectFormulaTarget(target) {
         target.load("address,rowCount,columnCount,rowIndex,columnIndex");
         // 전체 셀 값을 전송하지 않고 빈 문자열을 반환하는 수식까지 검사한다.
@@ -181,12 +220,15 @@
                 var target = sheet.getRange(action.target_range);
                 return inspectFormulaTarget(target);
             });
-            await context.sync();
+            var tables = await formulaTables(context, sheet, selection);
 
             var snapshots = planned.map(function (target, index) {
                 if (formulaTargetOverlaps(target.range, selection)) {
                     throw new Error("결과 범위가 원본 선택 범위와 겹칩니다.");
                 }
+                // 복수 결과는 뒤 수식이 앞 열 주소를 참조할 수 있어 임의로 재배치하지 않는다.
+                if (actions.length > 1 || selection.workspace_id) requireTableSafeTarget(target.range, tables);
+                else if (!canWriteFormula(target.range, tables)) return null;
                 return formulaTargetSnapshot(
                     target, actions[index].formula, selection.address, "planned"
                 );
@@ -202,18 +244,12 @@
                 throw new Error("복수 결과 열 중 기존 값이 있는 열이 있습니다. 빈 열로 다시 요청해 주세요.");
             }
 
-            // ponytail: 가까운 20개 열만 한 번에 확인한다. 더 먼 자동 탐색이 필요하면 범위를 늘린다.
             var startColumn = selection.column_start + selection.column_count;
-            var count = Math.min(20, 16384 - startColumn);
             var candidates = [];
-            for (var offset = 0; offset < count; offset += 1) {
-                var candidate = sheet.getRangeByIndexes(
-                    planned[0].range.rowIndex,
-                    startColumn + offset,
-                    planned[0].range.rowCount,
-                    1
-                );
-                candidates.push(inspectFormulaTarget(candidate));
+            var range = planned[0].range;
+            for (var column = startColumn; column < 16384 && candidates.length < 20; column++) {
+                if (!canWriteFormula({rowIndex: range.rowIndex, rowCount: range.rowCount, columnIndex: column}, tables)) continue;
+                candidates.push(inspectFormulaTarget(sheet.getRangeByIndexes(range.rowIndex, column, range.rowCount, 1)));
             }
             await context.sync();
             var result;
@@ -223,7 +259,7 @@
                 );
                 if (result) return result;
             }
-            throw new Error("오른쪽 20개 열에서 빈 결과 범위를 찾지 못했습니다. 원하는 열을 선택해 주세요.");
+            throw new Error("오른쪽에서 표 자동 채우기를 피할 수 있는 후보 열을 최대 20개 확인했지만 빈 결과 범위를 찾지 못했습니다. 원하는 열을 선택해 주세요.");
         });
     }
 
@@ -250,7 +286,8 @@
                 1
             );
             var inspection = inspectFormulaTarget(target);
-            await context.sync();
+            var tables = await formulaTables(context, chosenSheet, selection);
+            requireTableSafeTarget(target, tables);
             if (formulaTargetOverlaps(target, selection)) {
                 throw new Error("결과 열은 원본 선택 범위와 겹칠 수 없습니다.");
             }
@@ -297,7 +334,8 @@
                 var target = sheet.getRange(snapshot.target_range);
                 target.load("rowIndex,columnIndex,rowCount,columnCount");
                 var formulas = target.getSpecialCellsOrNullObject("Formulas");
-                await context.sync();
+                var tables = await formulaTables(context, sheet, selection);
+                requireTableSafeTarget(target, tables);
                 if (formulaTargetOverlaps(target, selection)) throw new Error("결과 범위가 원본 선택 범위와 겹칩니다.");
                 if (!formulas.isNullObject) throw new Error("결과 열에 수식이 있어. 값으로 변환한 뒤 다시 요청해줘.");
                 for (var offset = 0; offset < target.rowCount; offset += batchSize) {
@@ -331,6 +369,8 @@
                 });
                 await context.sync();
                 if (evidence) await evidence(context, sheet, targets, false);
+                var tables = await formulaTables(context, sheet, selection);
+                targets.forEach(function (target) { requireTableSafeTarget(target, tables); });
                 var total = targets.reduce(function (sum, target) { return sum + target.rowCount; }, 0);
                 // 뒤 결과가 앞 결과를 참조할 수 있으므로 결과 열 순서대로 완료한다.
                 for (var index = 0; index < targets.length; index++) {
