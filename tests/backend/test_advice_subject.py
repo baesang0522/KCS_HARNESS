@@ -37,10 +37,13 @@ class AdviceSubjectTests(unittest.IsolatedAsyncioTestCase):
                 await conversation.save_turn(StoredTurn(str(i), '이전 질문', '이전 답변', []))
         args = dict(runtime=None, repository=repo, formula_jobs={}, operation_jobs={},
                     conversation_id=cid, workspace=self.workspace)
+        recent_questions = ['LLM 의견 줘', 'AI 정제 의견을 주세요.', '정제 의견 줘']
+        expected_history = []
         with patch('services.chat.service.route_request', new_callable=AsyncMock) as router:
             with patch.object(StoredTurn, 'model_history', side_effect=AssertionError):
-                for message in ['LLM 의견 줘', 'AI 정제 의견을 주세요.', '정제 의견 줘']:
+                for message in recent_questions:
                     reply = await process_chat(**args, request_id=str(uuid4()), message=message)
+                    expected_history.extend([('human', message), ('ai', reply['answer'])])
                     self.assertEqual(reply['ui_action']['type'], 'analyze_data')
                     self.assertEqual(reply['ui_action']['column_ids'], [c['column_id'] for c in self.workspace['columns']])
             router.assert_not_awaited()
@@ -48,5 +51,7 @@ class AdviceSubjectTests(unittest.IsolatedAsyncioTestCase):
             message = '거래처명 열만 보고 AI 의견 줘'
             await process_chat(**args, request_id=str(uuid4()), message=message)
             messages = router.await_args.args[1]
-            self.assertEqual(len(messages), 21)
-            self.assertEqual(messages[-1].content, message)
+            self.assertEqual([(item.type, item.content) for item in messages],
+                             expected_history + [('human', message)])
+        async with repo.edit(cid) as conversation:
+            self.assertEqual(len(conversation.turns), 14)

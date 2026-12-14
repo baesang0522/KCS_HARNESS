@@ -197,7 +197,7 @@ class InvestigationConditionTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200)
         self.assertEqual(self.read()['conditions'][0]['status'], 'needs_review')
 
-    def test_conditions_survive_ten_turn_window_and_other_conversation_is_empty(self):
+    def test_conditions_survive_three_turn_window_and_other_conversation_is_empty(self):
         self.extract()
         for index in range(12):
             self.conversation.turns.append(StoredTurn(request_id=str(uuid4()), question=f'질문{index}', answer='답', reasoning=[]))
@@ -208,7 +208,8 @@ class InvestigationConditionTests(unittest.TestCase):
         with patch('services.chat.service.route_request', new=route):
             result = self.client.post('/chat', json=dict(conversation_id=self.cid, request_id=str(uuid4()), message='조사 조건이 뭐였지?'))
         self.assertEqual(result.status_code, 200, result.text)
-        self.assertEqual(len(captured['messages']), 21)
+        self.assertEqual([message.content for message in captured['messages']],
+                         ['질문9', '답', '질문10', '답', '질문11', '답', '조사 조건이 뭐였지?'])
         self.assertEqual(len(captured['context']['investigation']['conditions']), 2)
         other = self.client.post('/conversations').json()['conversation_id']
         self.assertEqual(self.client.get(f'/conversations/{other}/investigation').json()['conditions'], [])

@@ -142,7 +142,7 @@ async def process_chat(*, runtime, repository, formula_jobs: dict, operation_job
                 )
             else:
                 messages = []
-                for turn in conversation.turns[-10:]:
+                for turn in conversation.turns[-3:]:
                     question, answer = turn.model_history()
                     messages.extend([HumanMessage(content=question), AIMessage(content=answer)])
                 messages.append(HumanMessage(content=message))
