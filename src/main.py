@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from api.router import router
-from api.sessions import TaskpaneSessions
+from api.sessions import SessionActivityMiddleware, TaskpaneSessions
 from api.errors import service_error_response, request_validation_response, internal_error_response
 from fastapi.exceptions import RequestValidationError
 from repositories.conversation_repository import ConversationNotFound
@@ -29,6 +29,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(SessionActivityMiddleware)
 app.include_router(router)
 app.mount(
     "/static",
