@@ -83,3 +83,30 @@ test('failed session creation can retry without sending the original request', a
     await api.requestJson('/conversations');
     assert.deepEqual(paths, ['/prefix/sessions', '/prefix/sessions', '/prefix/conversations']);
 });
+
+test('request IDs stay synchronous UUIDv4 values across calls, concurrent tasks and taskpanes', async () => {
+    const {createDOM} = require('../helpers/taskpane_dom.cjs');
+    const ids = [];
+    await Promise.all(Array.from({length: 4}, async (_, index) => {
+        const h = createDOM();
+        h.window.location = {pathname: '/static/excel/taskpane.html'};
+        if (index % 2) h.window.crypto = require('node:crypto').webcrypto;
+        h.load('common/api_client.js');
+        for (let i = 0; i < 500; i++) {
+            await Promise.resolve();
+            const id = h.window.apiClient.newRequestId();
+            assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+            ids.push(id);
+        }
+    }));
+    assert.equal(new Set(ids).size, 2000);
+});
+
+test('an unrendered taskpane cannot issue IDs from the template placeholder', () => {
+    const {createDOM} = require('../helpers/taskpane_dom.cjs');
+    const h = createDOM();
+    h.window.location = {pathname: '/static/excel/taskpane.html'};
+    h.document.getElementById('request-id-key').setAttribute('content', '__REQUEST_ID_KEY__');
+    h.load('common/api_client.js');
+    assert.throws(() => h.window.apiClient.newRequestId(), /요청 ID/);
+});

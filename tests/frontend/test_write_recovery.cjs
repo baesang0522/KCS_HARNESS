@@ -12,6 +12,25 @@ test('recovery captures raw values and compares without writing; changed identit
  f.sheet.cells[1][0]=99;assert.notEqual((await api.observe(proof)).identities[0],proof.blocks[0].identities);
  host.moveColumn(f.sheet,2,1);await assert.rejects(api.observe(proof),/위치/);
 });
+test('legacy recovery hashes preserve cell order, value types and UTF-8 at block boundaries', async () => {
+ const host = createInvestigationHost();
+ host.load('common/write_recovery.js');
+ const api = host.window.writeRecoverySheet;
+ const legacy = values => require('node:crypto').createHash('sha256').update(JSON.stringify(values)).digest('hex');
+ for (const values of [[], [[null], [''], [17], ['한글😀']], ...[49, 50, 57, 58, 600000].map(n => [['x'.repeat(n)]])]) {
+  assert.equal(await api.digest(values), legacy(values));
+ }
+ const f = host.workspace(['id', '출력'], [[9, '한글'], [2, 17], [7, '']]);
+ const evidence = {worksheet_id: f.sheet.id, table_id: f.table.id, identity_column_id: f.work.source_row_column_id,
+  blocks: [{row_start: 1, row_count: 3, column_start: 1, column_id: f.work.columns[0].column_id,
+   before: legacy([[''], [''], ['']]), expected: legacy([['한글'], [17], ['']]), identities: legacy([[9], [2], [7]])}]};
+ const block = evidence.blocks[0], matched = await api.observe(evidence);
+ assert.equal(matched.values[0], block.expected);
+ assert.equal(matched.identities[0], block.identities);
+ f.sheet.cells[1][1] = '직접 수정';
+ assert.notEqual((await api.observe(evidence)).values[0], block.expected);
+ assert.equal(host.writes.length, 0);
+});
 test('a failure to persist prewrite evidence prevents value writes',async()=>{
  const host=createInvestigationHost(),f=host.workspace(['id','입력','결과'],[[1,'a','old']]);
  const snapshot=await host.window.operationsSheet.read(f.work,f.target,[f.work.columns[0].column_id],()=>{},()=>{},f.work.columns[1].column_id);

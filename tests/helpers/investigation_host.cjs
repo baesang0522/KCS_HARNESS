@@ -65,8 +65,8 @@ function createInvestigationHost() {
             getItemOrNullObject(id){return sheets.find(s=>s.id===id||s.name.toLowerCase()===id.toLowerCase())||{isNullObject:true,load(){}};}},
         settings:{add:(key,value)=>settings.set(key,structuredClone(value)),getItemOrNullObject:key=>({value:settings.get(key),isNullObject:!settings.has(key),load(){}})} }};
     host.Excel={run:fn=>fn(context)};
-    host.window={crypto:require('node:crypto').webcrypto,workspaceSheet:{requireExcel(){}},errorMessages:{}};
-    const sandbox=vm.createContext({window:host.window,Excel:host.Excel,console,Map,Set,TextEncoder,Uint8Array});
+    host.window={workspaceSheet:{requireExcel(){}},errorMessages:{}};
+    const sandbox=vm.createContext({window:host.window,Excel:host.Excel,console,Map,Set,performance,setTimeout,TextEncoder,Uint8Array});
     host.load=file=>vm.runInContext(fs.readFileSync(path.join(__dirname,'../../src/static/excel',file),'utf8'),sandbox);
     host.addSheet=addSheet;host.sheets=sheets;host.settings=settings;host.context=context;
     host.moveColumn=(sheet,from,to)=>{const table=sheet.tables.items[0];table.columns.items.splice(to,0,table.columns.items.splice(from,1)[0]);sheet.cells.forEach(row=>row.splice(to,0,row.splice(from,1)[0]));};
@@ -75,7 +75,7 @@ function createInvestigationHost() {
         return {sheet,table,work:{task_type:'investigation',worksheet_id:sheet.id,sheet_name:sheet.name,table_id:table.id,
             source_row_column_id:table.columns.items[0].id,columns:table.columns.items.slice(1).map(c=>({column_id:c.id,header:c.name,column_index:c.index,role:'reference'}))},target:{row_start:1,row_count:rows.length}};
     };
-    ['workspace/table_reader.js','operations/operations_sheet.js','workspace/workspace_copy.js','workspace/source_columns.js'].forEach(host.load);
+    ['vendor/sha256.min.js','common/json_digest.js','workspace/table_reader.js','operations/operations_sheet.js','workspace/workspace_copy.js','workspace/source_columns.js'].forEach(host.load);
     return host;
 }
 module.exports={createInvestigationHost};

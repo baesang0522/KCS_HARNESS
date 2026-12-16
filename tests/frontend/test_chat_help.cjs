@@ -241,7 +241,6 @@ test('page bootstrap wires chat and formula callbacks before initialization', as
 test('all application scripts load in HTML order and the real controllers initialize', async () => {
     const h = createDOM(); const requests = [];
     h.window.location = {pathname: '/static/excel/taskpane-current.html'};
-    h.window.crypto = require('node:crypto').webcrypto;
     h.sandbox.Headers = Headers;
     h.sandbox.fetch = async (url, options) => {
         requests.push({url, options});
