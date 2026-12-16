@@ -304,7 +304,6 @@
                 var dependencyRecord = options.prepareResult ? await options.prepareResult(data.snapshot, output) : null;
                 if (automatic) check();
                 invalidate(true);
-                if (options.recovery) options.recovery.trackWrite(data.job.source);
                 applyRequested = true;
                 await options.jobs.beginApply(data.job, output);
 

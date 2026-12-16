@@ -253,7 +253,7 @@ test('all application scripts load in HTML order and the real controllers initia
     assert.equal(h.document.getElementById('work-groups'),null);assert.equal(h.document.getElementById('gr-panel'),null);
     scripts.filter(file => !file.startsWith('vendor/')).forEach(file => h.load(file));
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(requests.map(r => r.url), ['/sessions', '/conversations', '/write-recovery?conversation_id=conversation', '/conversations/conversation/documents', '/conversations/conversation/investigation', '/conversations/conversation/agent-runs']);
+    assert.deepEqual(requests.map(r => r.url), ['/sessions', '/conversations', '/write-recovery?conversation_id=conversation&all_workspaces=true', '/conversations/conversation/documents', '/conversations/conversation/investigation', '/conversations/conversation/agent-runs']);
     assert.ok(requests.slice(1).every(r => r.options.headers.get('X-Session-ID') === 'test-pane'));
     assert.equal(h.document.querySelector('.send').disabled, false);
     assert.equal(h.document.getElementById('notice').textContent, '');

@@ -90,7 +90,26 @@
         });
     }
 
+    async function updateRecovered(matches, mark) {
+        await Excel.run(async function (context) {
+            var settings = context.workbook.settings;
+            settings.load("items/key,items/value");
+            await context.sync();
+            var saved = settings.items.filter(function (item) {
+                return item.key.startsWith("kcs.workspace.") && matches(item.value);
+            });
+            if (!saved.length) throw new Error("복구한 결과 열의 작업표 정보를 찾지 못했습니다. 작업표를 연결하고 다시 대조하세요.");
+            saved.forEach(function (item) {
+                var work = item.value;
+                mark(work);
+                settings.add(item.key, work);
+            });
+            await context.sync();
+        });
+    }
+
     window.workspaceStore = {
+        updateRecovered: updateRecovered,
         list: list,
         current: current,
         save: save,

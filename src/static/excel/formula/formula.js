@@ -188,7 +188,6 @@
             try {
                 if (options.validateSource) await options.validateSource(selection, targetSnapshot);
                 await excel.validateFormulaPreview(preview, selection, targetSnapshot);
-                if (options.recovery) options.recovery.trackWrite(selection);
                 approvalRequested = true;
                 writeAttempted = true;
                 var approved = await api.requestJson(

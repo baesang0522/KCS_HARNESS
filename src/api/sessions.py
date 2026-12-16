@@ -1,25 +1,47 @@
-from dataclasses import dataclass, field
+from collections.abc import MutableMapping
+from dataclasses import dataclass
 from typing import Annotated
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 
 from repositories.conversation_repository import MemoryConversationRepository
+from repositories.session_records import SessionRecords
 
 router = APIRouter()
 
 
 @dataclass
 class TaskpaneSession:
-    conversations: MemoryConversationRepository = field(default_factory=MemoryConversationRepository)
-    operation_jobs: dict = field(default_factory=dict)
-    formula_jobs: dict = field(default_factory=dict)
+    conversations: MemoryConversationRepository
+    operation_jobs: MutableMapping
+    formula_jobs: MutableMapping
+
+
+class TaskpaneSessions:
+    def __init__(self):
+        self.ids = set()
+        self.conversations = {}
+        self.operation_jobs = {}
+        self.formula_jobs = {}
+
+    def create(self):
+        session_id = str(uuid4())
+        self.ids.add(session_id)
+        return session_id
+
+    def get(self, session_id):
+        if session_id in self.ids:
+            return TaskpaneSession(
+                MemoryConversationRepository(SessionRecords(self.conversations, session_id)),
+                SessionRecords(self.operation_jobs, session_id),
+                SessionRecords(self.formula_jobs, session_id),
+            )
 
 
 @router.post("/sessions")
 async def create_session(request: Request, response: Response):
-    session_id = str(uuid4())
-    request.app.state.sessions[session_id] = TaskpaneSession()
+    session_id = request.app.state.sessions.create()
     response.headers["Cache-Control"] = "no-store"
     return {"session_id": session_id}
 

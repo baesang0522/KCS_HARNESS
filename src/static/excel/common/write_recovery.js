@@ -50,7 +50,9 @@
     window.writeRecoverySheet = {digest: digest, capture: capture, observe: observe, readBlock: readBlock};
     window.createWriteRecovery = function (options) {
         var panel = document.createElement("div"), pending = new Map(), generation = 0, bubble = null;
-        var lastWriteScope = null;
+        function sameWorkspace(a, b) {
+            return a === b || a && b && a.worksheet_id === b.worksheet_id && String(a.table_id) === String(b.table_id);
+        }
         function clearBubble() {
             if (bubble) bubble.remove();
             bubble = null;
@@ -67,8 +69,8 @@
             var cid = options.getConversationId(); if (!cid) return;
             var version = ++generation;
             try {
-                var workspace = options.getWorkspace() || lastWriteScope;
-                var query = workspace ? "&worksheet_id=" + encodeURIComponent(workspace.worksheet_id) : "";
+                var workspace = options.getWorkspace();
+                var query = workspace ? "&worksheet_id=" + encodeURIComponent(workspace.worksheet_id) : "&all_workspaces=true";
                 if (workspace && workspace.table_id != null) query += "&table_id=" + encodeURIComponent(workspace.table_id);
                 pending.forEach(function (_, id) { query += "&job_id=" + encodeURIComponent(id); });
                 var jobs = await options.api.requestJson("/write-recovery?conversation_id=" + encodeURIComponent(cid) + query);
@@ -111,7 +113,7 @@
             async function run(user) {
                 if (options.isBusy()) return;
                 var current = options.getWorkspace();
-                if (conversationId !== options.getConversationId() || target && (!current || target.worksheet_id !== current.worksheet_id || String(target.table_id) !== String(current.table_id))) throw new Error("조사나 작업표가 바뀌었어요. 쓰기 결과 확인을 다시 요청하세요.");
+                if (conversationId !== options.getConversationId() || target && !sameWorkspace(current, target)) throw new Error("조사나 작업표가 바뀌었어요. 쓰기 결과 확인을 다시 요청하세요.");
                 options.setBusy(true); check.disabled = record.disabled = true;
                 try {
                     var observation = {values: [], identities: [], formulas: []};
@@ -120,6 +122,8 @@
                         catch (error) { if (!user) throw error; }
                     }
                     if (user) { observation.conclusion = choice.value; observation.note = note.value; }
+                    // 대조 회신이나 작업표 정보 저장이 실패해도 완료된 실행을 다시 찾는다.
+                    if (!pending.has(job.job_id)) pending.set(job.job_id, null);
                     var result = await request(job.kind, job.job_id, "check", observation, "POST", job.conversation_id);
                     var last = result.checks[result.checks.length - 1];
                     status.textContent = (last ? {completed: "완료 확인", not_applied: "미반영 확인", partial: "일부 반영", unknown: "판단 불가"}[last.result] : result.status) +
@@ -130,7 +134,7 @@
                             if (last && last.result !== "completed") {
                                 status.textContent += " 기존 쓰기는 완료됐지만 현재 값 대조는 일치하지 않습니다. 결과 열을 재검토하세요.";
                                 if (options.onRecovered) await options.onRecovered(result);
-                            } else if (restore) await restore();
+                            } else if (restore) await restore(result);
                             else if (options.onRecovered) await options.onRecovered(result);
                         }
                         pending.delete(job.job_id); check.disabled = record.disabled = true;
@@ -147,9 +151,6 @@
         }
         return {
             refresh: refresh,
-            trackWrite: function (source) {
-                lastWriteScope = {worksheet_id: source.worksheet_id, table_id: source.table_id};
-            },
             reset: function () {
                 generation++;
                 // 이전 대화의 결과 콜백은 초기화된 작업표에 적용할 수 없다.
@@ -157,7 +158,13 @@
                 clearBubble(); panel.textContent = "";
             },
             completed: function (id) { pending.delete(id); },
-            remember: function (id, restore) { pending.set(id, restore); },
+            remember: function (id, restore) {
+                var work = options.getWorkspace();
+                pending.set(id, function (receipt) {
+                    if (sameWorkspace(work, options.getWorkspace())) return restore();
+                    if (options.onRecovered) return options.onRecovered(receipt);
+                });
+            },
             operation: async function (job, context, info, snapshot, outputs, values) {
                 var targets = [];
                 outputs.forEach(function (column) {

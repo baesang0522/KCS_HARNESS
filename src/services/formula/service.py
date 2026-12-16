@@ -3,6 +3,7 @@ import logging
 from uuid import UUID
 from pydantic import ValidationError
 
+from repositories.session_records import total_records
 from services.errors import ConflictError, NotFoundError, processing_error
 from services.debug_log import error_details, log_event
 from services.formula.planner import generate_formula_plan, validate_output_scope
@@ -67,7 +68,7 @@ async def create_formula_job(payload: CreateFormulaJobRequest, repository, formu
             if not isinstance(existing, FormulaJob) or existing.source != payload:
                 raise ConflictError("같은 작업 ID에 다른 수식 요청이 전달됐습니다.")
             return public_formula_job(existing)
-        if len(formula_jobs) >= 100:
+        if total_records(formula_jobs) >= 100:
             raise ConflictError("개발용 작업 수 제한에 도달했습니다.")
         previous = formula_jobs.get(conversation.workflow.active_formula_job_id)
         def same_scope(item):

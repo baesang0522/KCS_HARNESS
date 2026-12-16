@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import Field, model_validator
 
+from repositories.session_records import total_records
 from services.errors import ConflictError, NotFoundError
 from services.operations.schemas import (
     ColumnId,
@@ -140,7 +141,7 @@ def create_job(source: CreateOperationJob, jobs: dict, supplier_references=None,
             raise ConflictError("같은 실행 ID에 다른 설정이 전달됐습니다.")
         return jobs[key]
 
-    if len(jobs) >= 100:
+    if total_records(jobs) >= 100:
         raise ConflictError("서버의 정제 실행 기록 100개 제한에 도달했습니다.")
 
     jobs[key] = OperationJob(source=source.model_copy(deep=True), supplier_references=supplier_references, model_references=model_references)

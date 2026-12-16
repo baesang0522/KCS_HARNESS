@@ -10,13 +10,19 @@ Kind = Literal["operation", "formula"]
 
 
 @router.get("")
-async def pending(conversation_id: UUID, session: Session, worksheet_id: str | None = None, table_id: str | None = None, job_id: list[UUID] = Query(default=[])):
+async def pending(conversation_id: UUID, session: Session, worksheet_id: str | None = None, table_id: str | None = None, job_id: list[UUID] = Query(default=[]), all_workspaces: bool = False):
     async with session.conversations.edit(str(conversation_id)):
-        return [service.public(job, kind)
-                for kind, jobs in (("operation", session.operation_jobs), ("formula", session.formula_jobs))
-                for job in jobs.values() if (job.source.conversation_id == conversation_id or worksheet_id is not None
-                and job.source.worksheet_id == worksheet_id and job.source.table_id == table_id)
-                and (job.status in {"APPLYING", "UNKNOWN"} or getattr(job.source, kind + "_job_id") in job_id and job.status in {"APPLIED", "NOT_APPLIED"})]
+        result = []
+        for kind, jobs in (("operation", session.operation_jobs), ("formula", session.formula_jobs)):
+            for job in jobs.values():
+                requested = getattr(job.source, kind + "_job_id") in job_id
+                same_table = worksheet_id is not None and job.source.worksheet_id == worksheet_id and job.source.table_id == table_id
+                if job.status in {"APPLYING", "UNKNOWN"}:
+                    if all_workspaces or requested or same_table or job.source.conversation_id == conversation_id:
+                        result.append(service.public(job, kind))
+                elif requested and job.status in {"APPLIED", "NOT_APPLIED"}:
+                    result.append(service.public(job, kind))
+        return result
 
 
 @router.put("/{kind}/{job_id}/evidence")
