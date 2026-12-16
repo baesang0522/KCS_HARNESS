@@ -50,6 +50,7 @@
     window.writeRecoverySheet = {digest: digest, capture: capture, observe: observe, readBlock: readBlock};
     window.createWriteRecovery = function (options) {
         var panel = document.createElement("div"), pending = new Map(), generation = 0, bubble = null;
+        var lastWriteScope = null;
         function clearBubble() {
             if (bubble) bubble.remove();
             bubble = null;
@@ -66,8 +67,9 @@
             var cid = options.getConversationId(); if (!cid) return;
             var version = ++generation;
             try {
-                var workspace = options.getWorkspace();
-                var query = workspace ? "&worksheet_id=" + encodeURIComponent(workspace.worksheet_id) + "&table_id=" + encodeURIComponent(workspace.table_id) : "";
+                var workspace = options.getWorkspace() || lastWriteScope;
+                var query = workspace ? "&worksheet_id=" + encodeURIComponent(workspace.worksheet_id) : "";
+                if (workspace && workspace.table_id != null) query += "&table_id=" + encodeURIComponent(workspace.table_id);
                 pending.forEach(function (_, id) { query += "&job_id=" + encodeURIComponent(id); });
                 var jobs = await options.api.requestJson("/write-recovery?conversation_id=" + encodeURIComponent(cid) + query);
                 if (version !== generation || cid !== options.getConversationId()) return;
@@ -145,7 +147,15 @@
         }
         return {
             refresh: refresh,
-            reset: function () { generation++; pending.clear(); clearBubble(); panel.textContent = ""; },
+            trackWrite: function (source) {
+                lastWriteScope = {worksheet_id: source.worksheet_id, table_id: source.table_id};
+            },
+            reset: function () {
+                generation++;
+                // 이전 대화의 결과 콜백은 초기화된 작업표에 적용할 수 없다.
+                pending.forEach(function (_, id) { pending.set(id, null); });
+                clearBubble(); panel.textContent = "";
+            },
             completed: function (id) { pending.delete(id); },
             remember: function (id, restore) { pending.set(id, restore); },
             operation: async function (job, context, info, snapshot, outputs, values) {

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from session_fixture import session_headers
 from api.operation_jobs import router as operations
 from api.formula_jobs import router as formulas
 from api.write_recovery import router as recovery
@@ -27,7 +28,7 @@ class JobLoggingTests(unittest.TestCase):
         self.origin, self.jid = str(uuid4()), str(uuid4())
         self.app.state.operation_jobs, self.app.state.formula_jobs = {}, {}
         self.app.state.runtime = SimpleNamespace()
-        self.client = TestClient(self.app)
+        self.client = TestClient(self.app, headers=session_headers(self.app))
         self.source = dict(operation_job_id=self.jid, conversation_id=self.cid, origin_request_id=self.origin,
             workspace_id=str(uuid4()), worksheet_id='sheet', table_id='table', task_type='investigation',
             row_start=1, row_count=2, operation=dict(kind='preprocess',column_ids=['in'],rules=[dict(operation='trim')]))

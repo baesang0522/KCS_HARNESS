@@ -242,9 +242,10 @@ test('all application scripts load in HTML order and the real controllers initia
     const h = createDOM(); const requests = [];
     h.window.location = {pathname: '/static/excel/taskpane-current.html'};
     h.window.crypto = require('node:crypto').webcrypto;
+    h.sandbox.Headers = Headers;
     h.sandbox.fetch = async (url, options) => {
         requests.push({url, options});
-        return {ok: true, json: async () => url === '/conversations' ? {conversation_id: 'conversation'}
+        return {ok: true, json: async () => url === '/sessions' ? {session_id: 'test-pane'} : url === '/conversations' ? {conversation_id: 'conversation'}
             : url.startsWith('/write-recovery') ? [] : url.endsWith('/agent-runs') ? {run: null} : url.endsWith('/documents') ? {documents: []} : url.endsWith('/investigation') ? {revision:0,goal:'목표',conditions:[],document_notes:{},columns:[]} : {answer: '도움 카드를 열었어.', ui_action: {type: 'open_cleaning_help'}}};
     };
     const scripts = h.document.querySelectorAll('script').map(node => node.getAttribute('src')).filter(Boolean);
@@ -252,7 +253,8 @@ test('all application scripts load in HTML order and the real controllers initia
     assert.equal(h.document.getElementById('work-groups'),null);assert.equal(h.document.getElementById('gr-panel'),null);
     scripts.filter(file => !file.startsWith('vendor/')).forEach(file => h.load(file));
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(requests.map(r => r.url), ['/conversations', '/write-recovery?conversation_id=conversation', '/conversations/conversation/documents', '/conversations/conversation/investigation', '/conversations/conversation/agent-runs']);
+    assert.deepEqual(requests.map(r => r.url), ['/sessions', '/conversations', '/write-recovery?conversation_id=conversation', '/conversations/conversation/documents', '/conversations/conversation/investigation', '/conversations/conversation/agent-runs']);
+    assert.ok(requests.slice(1).every(r => r.options.headers.get('X-Session-ID') === 'test-pane'));
     assert.equal(h.document.querySelector('.send').disabled, false);
     assert.equal(h.document.getElementById('notice').textContent, '');
     await h.document.getElementById('open-workspace').emit('click');

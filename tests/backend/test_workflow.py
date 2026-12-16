@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 from pydantic import ValidationError
 
+from session_fixture import session_headers
 from api.chat import router as chat_router
 from api.formula_jobs import router as formula_router
 from api.errors import service_error_response
@@ -160,7 +161,7 @@ class WorkflowTests(unittest.TestCase):
         app.state.formula_jobs = {}
         app.state.operation_jobs = {}
         self.app = app
-        self.client = TestClient(app)
+        self.client = TestClient(app, headers=session_headers(app))
         self.cid = self.client.post('/conversations').json()['conversation_id']
         self.wid = str(uuid4())
         self.workspace = {'workspace_id': self.wid, 'worksheet_id': 'sheet', 'table_id': 'table',
@@ -283,7 +284,7 @@ class WorkflowTests(unittest.TestCase):
         result = self.client.post(self.path+'/not-applied', json={'error_message':'입력이 변경됨'})
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(job.status, 'NOT_APPLIED')
-        ensure_resolved(self.app.state, job.source, 'new-job')
+        ensure_resolved(self.app.state, job.source)
         self.assertEqual(self.client.post(self.path+'/approve').status_code, 409)
         self.assertEqual(self.client.post(self.path+'/complete', json=self.result).status_code, 409)
         self.assertEqual(self.chat().status_code, 200)

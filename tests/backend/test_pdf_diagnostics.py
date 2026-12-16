@@ -12,6 +12,7 @@ import httpx
 from langchain_core.messages import AIMessage
 from openai import APITimeoutError
 
+from session_fixture import session_headers
 from services.documents.schemas import ReferenceDocument
 from services.errors import DocumentError
 from test_investigation_conditions import make_app
@@ -21,7 +22,7 @@ from test_pdf_tables import table_pdf
 class PDFDiagnosticsTests(unittest.TestCase):
     def setUp(self):
         self.app = make_app()
-        self.client = TestClient(self.app)
+        self.client = TestClient(self.app, headers=session_headers(self.app))
         self.cid = self.client.post('/conversations').json()['conversation_id']
         self.did = str(uuid4())
         self.model = SimpleNamespace(ainvoke=AsyncMock(side_effect=AssertionError('unexpected model call')))

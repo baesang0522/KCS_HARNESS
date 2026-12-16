@@ -5,6 +5,7 @@ from time import perf_counter
 
 from fastapi import APIRouter, Query, Request
 
+from api.sessions import Session
 from services.documents.schemas import DocumentLink, ReferenceDocument
 from services.documents.service import MAX_UPLOAD_BYTES, check_capacity, extract_in_process, find_document
 from services.errors import ConflictError, DocumentError, NotFoundError
@@ -15,15 +16,15 @@ router = APIRouter(prefix="/conversations/{conversation_id}/documents", tags=["d
 
 
 @router.get("")
-async def list_documents(conversation_id: UUID, request: Request):
-    async with request.app.state.conversations.edit(str(conversation_id)) as conversation:
+async def list_documents(conversation_id: UUID, session: Session):
+    async with session.conversations.edit(str(conversation_id)) as conversation:
         return {"documents": [document.summary() for document in conversation.documents.values()]}
 
 
 @router.post("/{document_id}")
-async def upload_document(conversation_id: UUID, document_id: UUID, request: Request,
+async def upload_document(conversation_id: UUID, document_id: UUID, request: Request, session: Session,
                           filename: str = Query(min_length=1, max_length=255)):
-    repository = request.app.state.conversations
+    repository = session.conversations
     cid, did = str(conversation_id), str(document_id)
     ids = dict(conversation_id=cid, document_id=did)
     log_event("pdf.upload.received", **ids)
@@ -73,8 +74,8 @@ async def upload_document(conversation_id: UUID, document_id: UUID, request: Req
 
 
 @router.get("/{document_id}/pages/{page_number}")
-async def read_page(conversation_id: UUID, document_id: UUID, page_number: int, request: Request):
-    async with request.app.state.conversations.edit(str(conversation_id)) as conversation:
+async def read_page(conversation_id: UUID, document_id: UUID, page_number: int, session: Session):
+    async with session.conversations.edit(str(conversation_id)) as conversation:
         document = find_document(conversation, str(document_id))
         if not 1 <= page_number <= len(document.pages):
             raise NotFoundError("해당 PDF 페이지가 없습니다.")
@@ -82,8 +83,8 @@ async def read_page(conversation_id: UUID, document_id: UUID, page_number: int, 
 
 
 @router.put("/{document_id}/link")
-async def link_document(conversation_id: UUID, document_id: UUID, payload: DocumentLink, request: Request):
-    async with request.app.state.conversations.edit(str(conversation_id)) as conversation:
+async def link_document(conversation_id: UUID, document_id: UUID, payload: DocumentLink, session: Session):
+    async with session.conversations.edit(str(conversation_id)) as conversation:
         document = find_document(conversation, str(document_id))
         if document.link != payload:
             invalidate_document(conversation, str(document_id))
@@ -92,8 +93,8 @@ async def link_document(conversation_id: UUID, document_id: UUID, payload: Docum
 
 
 @router.delete("/{document_id}")
-async def delete_document(conversation_id: UUID, document_id: UUID, request: Request):
-    repository = request.app.state.conversations
+async def delete_document(conversation_id: UUID, document_id: UUID, session: Session):
+    repository = session.conversations
     # 삭제와 업로드 완료가 경합해도 뒤늦게 자료가 되살아나지 않게 같은 요청을 중지한다.
     repository.cancel_request(str(conversation_id), str(document_id))
     async with repository.edit(str(conversation_id)) as conversation:

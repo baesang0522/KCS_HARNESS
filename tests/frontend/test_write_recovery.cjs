@@ -49,3 +49,27 @@ test('manual recovery conclusion requires a chat note and confirmation without r
  await h.action('판단 불가 기록').emit('click');await h.messages.command('범위를 다시 확인해야 함');cid='another';
  await h.messages.command('적용');assert.equal(requests.length,1);assert.match(h.chatText(),/조사나 작업표가 바뀌/);
 });
+
+test('new conversation recovers the last write scope before another workspace is selected', async () => {
+ const {createDOM}=require('../helpers/taskpane_dom.cjs');
+ for (const table of ['table', null]) {
+  const h=createDOM(), calls=[];
+  h.load('common/write_recovery.js');
+  let cid='old', workspace={worksheet_id:'sheet', table_id:table};
+  const recovery=h.window.createWriteRecovery({messages:h.messages,getConversationId:()=>cid,getWorkspace:()=>workspace,
+   api:{requestJson:async url=>{calls.push(new URL(url,'http://test').searchParams);return [];}}});
+  recovery.trackWrite(workspace);
+  recovery.remember('pending',()=>assert.fail('old workspace callback'));
+  cid='new'; workspace=null;
+  recovery.reset();
+  await recovery.refresh();
+  assert.equal(calls[0].get('conversation_id'),'new');
+  assert.equal(calls[0].get('worksheet_id'),'sheet');
+  assert.equal(calls[0].get('table_id'),table);
+  assert.equal(calls[0].get('job_id'),'pending');
+  workspace={worksheet_id:'other',table_id:'another'};
+  await recovery.refresh();
+  assert.equal(calls[1].get('worksheet_id'),'other');
+  assert.equal(calls[1].get('table_id'),'another');
+ }
+});

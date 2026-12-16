@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from api.router import router
 from api.errors import service_error_response, request_validation_response, internal_error_response
 from fastapi.exceptions import RequestValidationError
-from repositories.conversation_repository import ConversationNotFound, MemoryConversationRepository
+from repositories.conversation_repository import ConversationNotFound
 from services.errors import ServiceError
 from runtime import create_runtime
 
@@ -17,9 +17,7 @@ from runtime import create_runtime
 async def lifespan(app: FastAPI):
     app.state.runtime = create_runtime()
     # PoC 상태는 이 API 프로세스의 수명 동안만 유지한다.
-    app.state.conversations = MemoryConversationRepository()
-    app.state.formula_jobs = {}
-    app.state.operation_jobs = {}
+    app.state.sessions = {}
     app.state.document_slots = asyncio.Semaphore(2)
 
     yield

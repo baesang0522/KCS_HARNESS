@@ -2,8 +2,9 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException
 
+from api.sessions import Session
 from api.errors import validation_message
 
 from services.debug_log import job_event
@@ -23,32 +24,32 @@ router = APIRouter(prefix="/operation-jobs", tags=["Operations"])
 
 
 @router.post("", response_model=OperationJob)
-async def create_job(payload: CreateOperationJob, request: Request):
+async def create_job(payload: CreateOperationJob, session: Session):
     with job_event("operation.create", payload, "operation", operation_kind=payload.operation.kind,
-                   row_count=payload.row_count, replayed=str(payload.operation_job_id) in request.app.state.operation_jobs) as event:
-        async with request.app.state.conversations.edit(str(payload.conversation_id)) as conversation:
+                   row_count=payload.row_count, replayed=str(payload.operation_job_id) in session.operation_jobs) as event:
+        async with session.conversations.edit(str(payload.conversation_id)) as conversation:
             suppliers = references(conversation, payload) if payload.operation.kind == "match_suppliers" else None
             models = model_matching.references(conversation, payload) if payload.operation.extraction_mode == "pdf" else None
-            job = service.create_job(payload, request.app.state.operation_jobs, suppliers, models)
+            job = service.create_job(payload, session.operation_jobs, suppliers, models)
             event["status"] = job.status
             return job
 
 
 @router.get("", response_model=list[OperationJob])
-async def list_jobs(conversation_id: UUID, workspace_id:UUID, request: Request):
-    async with request.app.state.conversations.edit(str(conversation_id)):
+async def list_jobs(conversation_id: UUID, workspace_id:UUID, session: Session):
+    async with session.conversations.edit(str(conversation_id)):
         return [
             job
-            for job in request.app.state.operation_jobs.values()
+            for job in session.operation_jobs.values()
             if job.source.conversation_id == conversation_id
             and job.source.workspace_id == workspace_id
         ]
 
 
 @router.post("/{job_id}/preview", response_model=OperationResponse)
-async def preview_job(job_id: UUID, conversation_id: UUID, payload: JobPreview, request: Request):
-    async with request.app.state.conversations.edit(str(conversation_id)) as conversation:
-        job = service.find_job(request.app.state.operation_jobs, job_id, conversation_id)
+async def preview_job(job_id: UUID, conversation_id: UUID, payload: JobPreview, session: Session):
+    async with session.conversations.edit(str(conversation_id)) as conversation:
+        job = service.find_job(session.operation_jobs, job_id, conversation_id)
         with job_event("operation.preview", job.source, "operation", batch_row_count=len(payload.rows),
                        selected_count=payload.selected_count) as event:
             validate_references(job, conversation)
@@ -62,24 +63,24 @@ async def preview_job(job_id: UUID, conversation_id: UUID, payload: JobPreview, 
 
 
 @router.post("/{job_id}/apply", response_model=OperationJob)
-async def begin_apply(job_id: UUID, conversation_id: UUID, payload: OutputPlacement, request: Request):
-    async with request.app.state.conversations.edit(str(conversation_id)) as conversation:
-        job = service.find_job(request.app.state.operation_jobs, job_id, conversation_id)
+async def begin_apply(job_id: UUID, conversation_id: UUID, payload: OutputPlacement, session: Session):
+    async with session.conversations.edit(str(conversation_id)) as conversation:
+        job = service.find_job(session.operation_jobs, job_id, conversation_id)
         with job_event("operation.apply_start", job.source, "operation", previous_status=job.status,
                        output_mode=payload.mode, output_column_id=payload.column_id) as event:
             validate_references(job, conversation)
             model_matching.validate_references(job, conversation)
             from services.write_recovery import ensure_resolved
-            ensure_resolved(request.app.state, job.source, str(job_id))
+            ensure_resolved(session, job.source, exclude=job)
             result = service.begin_apply(job, payload)
             event["status"] = job.status
             return result
 
 
 @router.post("/{job_id}/status", response_model=OperationJob)
-async def update_job(job_id: UUID, conversation_id:UUID, payload: JobUpdate, request: Request):
-    async with request.app.state.conversations.edit(str(conversation_id)) as conversation:
-        job = service.find_job(request.app.state.operation_jobs, job_id, conversation_id)
+async def update_job(job_id: UUID, conversation_id:UUID, payload: JobUpdate, session: Session):
+    async with session.conversations.edit(str(conversation_id)) as conversation:
+        job = service.find_job(session.operation_jobs, job_id, conversation_id)
         with job_event("operation.status", job.source, "operation", previous_status=job.status,
                        reported_status=payload.status, replayed=job.status == payload.status, client_error=payload.error_message) as event:
             result = service.update_job(job, payload)

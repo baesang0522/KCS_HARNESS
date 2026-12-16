@@ -2,6 +2,7 @@ import copy
 import unittest
 from types import SimpleNamespace
 from uuid import uuid4
+from session_fixture import session_headers
 from services.operations.jobs import CreateOperationJob, OperationJob, OutputPlacement
 from services.write_recovery import WriteEvidence, WriteObservation, save_evidence, recover, ensure_resolved
 from services.errors import ConflictError
@@ -44,9 +45,9 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(ConflictError):save_evidence(self.job,'operation',changed)
     def test_unresolved_write_blocks_manual_and_other_conversations(self):
         state=SimpleNamespace(operation_jobs={'old':self.job},formula_jobs={})
-        with self.assertRaises(ConflictError):ensure_resolved(state,self.job.source,'new')
+        with self.assertRaises(ConflictError):ensure_resolved(state,self.job.source)
         recover(self.job,'operation',self.observation('aa'))
-        ensure_resolved(state,self.job.source,'new')
+        ensure_resolved(state,self.job.source)
     def test_missing_evidence_keeps_manual_completed_unresolved(self):
         self.job.write_evidence=None
         result=recover(self.job,'operation',WriteObservation(values=[],identities=[],formulas=[],conclusion='completed',note='범위 확인 불가'))
@@ -80,7 +81,7 @@ class RecoveryTests(unittest.TestCase):
         self.job.source.conversation_id=__import__('uuid').UUID(cid)
         app=FastAPI();app.include_router(router);app.add_exception_handler(ServiceError,service_error_response)
         app.state.conversations=repo;app.state.operation_jobs={str(self.job.source.operation_job_id):self.job};app.state.formula_jobs={}
-        client=TestClient(app)
+        client=TestClient(app, headers=session_headers(app))
         self.assertEqual(client.get('/write-recovery',params={'conversation_id':other}).json(),[])
         records=client.get('/write-recovery',params={'conversation_id':other,'worksheet_id':'sheet','table_id':'table'}).json()
         self.assertEqual(records[0]['conversation_id'],cid)

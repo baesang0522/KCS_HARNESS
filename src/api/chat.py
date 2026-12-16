@@ -3,6 +3,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 
+from api.sessions import Session
 from api.schemas import ChatRequest, ChatResponse
 from repositories.conversation_repository import to_messages
 from services.chat.service import process_chat, workflow_snapshot
@@ -19,29 +20,29 @@ async def health() -> dict[str, str]:
 
 
 @router.post("/conversations")
-async def create_conversation(request: Request):
+async def create_conversation(session: Session):
     try:
-        conversation_id = await request.app.state.conversations.create()
+        conversation_id = await session.conversations.create()
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     return {"conversation_id": conversation_id}
 
 
 @router.get("/conversations/{conversation_id}")
-async def read_conversation(conversation_id: UUID, request: Request):
+async def read_conversation(conversation_id: UUID, session: Session):
     cid = str(conversation_id)
-    async with request.app.state.conversations.edit(cid) as conversation:
+    async with session.conversations.edit(cid) as conversation:
         return {
             "conversation_id": cid,
             "messages": to_messages(conversation.turns),
             "workflow": workflow_snapshot(
-                conversation.workflow, request.app.state.formula_jobs,
+                conversation.workflow, session.formula_jobs,
             ),
         }
 
 
 @router.post("/chat", response_model=ChatResponse)
-async def chat(payload: ChatRequest, request: Request):
+async def chat(payload: ChatRequest, request: Request, session: Session):
     ids = {
         "conversation_id": str(payload.conversation_id),
         "request_id": str(payload.request_id),
@@ -66,14 +67,14 @@ async def chat(payload: ChatRequest, request: Request):
     )
 
     try:
-        async with request.app.state.conversations.request(
+        async with session.conversations.request(
             ids["conversation_id"], ids["request_id"]
         ):
             result = await process_chat(
                 runtime=request.app.state.runtime,
-                repository=request.app.state.conversations,
-                formula_jobs=request.app.state.formula_jobs,
-                operation_jobs=request.app.state.operation_jobs,
+                repository=session.conversations,
+                formula_jobs=session.formula_jobs,
+                operation_jobs=session.operation_jobs,
                 conversation_id=ids["conversation_id"],
                 request_id=ids["request_id"],
                 message=payload.message,
@@ -104,14 +105,14 @@ async def chat(payload: ChatRequest, request: Request):
 
 
 @router.get("/conversations/{conversation_id}/requests/{request_id}/recommendation-progress")
-async def recommendation_progress(conversation_id: UUID, request_id: UUID, request: Request):
-    return {"message": request.app.state.conversations.recommendation_progress(
+async def recommendation_progress(conversation_id: UUID, request_id: UUID, session: Session):
+    return {"message": session.conversations.recommendation_progress(
         str(conversation_id), str(request_id),
     )}
 
 
 @router.post("/chat/recommendation", response_model=ChatResponse)
-async def recommendation(payload: AdviceRequest, request: Request):
+async def recommendation(payload: AdviceRequest, request: Request, session: Session):
     ids = {
         "conversation_id": str(payload.conversation_id),
         "request_id": str(payload.request_id),
@@ -127,12 +128,12 @@ async def recommendation(payload: AdviceRequest, request: Request):
     )
 
     try:
-        async with request.app.state.conversations.request(
+        async with session.conversations.request(
             ids["conversation_id"], ids["request_id"]
         ):
             result = await process_recommendation(
                 runtime=request.app.state.runtime,
-                repository=request.app.state.conversations,
+                repository=session.conversations,
                 payload=payload,
             )
     except Exception as error:
@@ -157,11 +158,11 @@ async def recommendation(payload: AdviceRequest, request: Request):
 
 
 @router.post("/conversations/{conversation_id}/requests/{request_id}/cancel")
-async def cancel_chat(conversation_id: UUID, request_id: UUID, request: Request):
-    result = request.app.state.conversations.cancel_request(
+async def cancel_chat(conversation_id: UUID, request_id: UUID, session: Session):
+    result = session.conversations.cancel_request(
         str(conversation_id), str(request_id)
     )
-    job = request.app.state.formula_jobs.get(str(request_id))
+    job = session.formula_jobs.get(str(request_id))
     if (
         job is not None and job.source.conversation_id == conversation_id
         and job.approved_preview_id is None
