@@ -3,7 +3,6 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from uuid import uuid4
 
-from repositories.session_records import total_records
 from services.chat.state import WorkFlowState
 from services.investigation.schemas import InvestigationState
 from services.errors import ConflictError, NotFoundError, ServiceError
@@ -53,12 +52,10 @@ class MemoryConversation:
 
 
 class MemoryConversationRepository:
-    def __init__(self, records=None):
-        self._conversations = {} if records is None else records
+    def __init__(self):
+        self._conversations = {}
 
     async def create(self) -> str:
-        if total_records(self._conversations) >= 100:
-            raise ValueError("개발용 대화 개수 제한에 도달했습니다.")
         conversation_id = str(uuid4())
         self._conversations[conversation_id] = MemoryConversation()
         return conversation_id

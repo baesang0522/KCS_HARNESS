@@ -1,11 +1,21 @@
+import asyncio
+import gc
+import json
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
+from weakref import ref
 
+import httpx
 from fastapi.testclient import TestClient
 
+from agents.request_router import RequestDecision
 from main import app
+from services.documents.schemas import DocumentPage
+from services.errors import INTERNAL_ERROR
 from services.formula.schemas import FormulaPlan
+
+DAY = 24 * 60 * 60
 
 
 class TaskpaneSessionTests(unittest.TestCase):
@@ -59,6 +69,17 @@ class TaskpaneSessionTests(unittest.TestCase):
             preview = self.call("POST", f"/formula-jobs/{jid}/analyze", headers)["preview"]
         return jid, f"/formula-jobs/{jid}/previews/{preview['preview_id']}/approve", {}
 
+    def unconfirmed_write(self, kind, headers, cid):
+        jid, apply, kwargs = self.prepare(kind, headers, cid)
+        self.call("POST", apply, headers, **kwargs)
+        origin = {"conversation_id": cid}
+        self.call("PUT", f"/write-recovery/{kind}/{jid}/evidence", headers,
+                  params=origin, json=self.evidence)
+        if kind == "operation":
+            self.call("POST", f"/operation-jobs/{jid}/status", headers, params=origin,
+                      json=dict(status="UNKNOWN", error_message="확인 필요"))
+        return jid, apply, kwargs
+
     def test_session_required(self):
         for headers in ({}, {"X-Session-ID": str(uuid4())}):
             with self.subTest(headers=headers):
@@ -70,14 +91,9 @@ class TaskpaneSessionTests(unittest.TestCase):
                 a, b = self.session(), self.session()
                 self.assertNotEqual(a, b)
                 cid, other = self.conversation(a), self.conversation(b)
-                jid, apply, kwargs = self.prepare(kind, a, cid)
-                self.call("POST", apply, a, **kwargs)
+                jid, apply, kwargs = self.unconfirmed_write(kind, a, cid)
                 recovery = f"/write-recovery/{kind}/{jid}"
                 origin = {"conversation_id": cid}
-                self.call("PUT", recovery+"/evidence", a, params=origin, json=self.evidence)
-                if kind == "operation":
-                    self.call("POST", f"/operation-jobs/{jid}/status", a, params=origin,
-                              json=dict(status="UNKNOWN", error_message="확인 필요"))
 
                 self.call("GET", f"/conversations/{cid}", b, status=404)
                 self.call("POST", apply, b, status=404, **kwargs)
@@ -123,18 +139,18 @@ class TaskpaneSessionTests(unittest.TestCase):
                 self.assertEqual([(job["job_id"], job["status"]) for job in terminal], [(jid, "APPLIED")])
                 self.call("POST", next_apply, a, **next_kwargs)
 
-    def test_conversation_capacity_across_sessions(self):
+    def test_101st_conversation_in_another_session(self):
         windows = [self.session(), self.session()]
         for index in range(100):
             self.conversation(windows[index % 2])
-        response = self.call("POST", "/conversations", self.session(), status=409)
-        self.assertEqual(response["detail"], "개발용 대화 개수 제한에 도달했습니다.")
+        other = self.session()
+        cid = self.conversation(other)
+        self.assertEqual(self.call("GET", f"/conversations/{cid}", other)["conversation_id"], cid)
 
-    def test_job_capacity_across_sessions_and_replay(self):
+    def test_101st_job_in_another_session_and_replay(self):
         windows = [self.session(), self.session()]
         conversations = [self.conversation(window) for window in windows]
-        for kind, message in (("operation", "서버의 정제 실행 기록 100개 제한에 도달했습니다."),
-                              ("formula", "개발용 작업 수 제한에 도달했습니다.")):
+        for kind in ("operation", "formula"):
             with self.subTest(kind=kind):
                 path = f"/{kind}-jobs"
                 for index in range(100):
@@ -142,5 +158,162 @@ class TaskpaneSessionTests(unittest.TestCase):
                     payload = self.payload(kind, conversations[owner], str(uuid4()))
                     receipt = self.call("POST", path, windows[owner], json=payload)
                 self.assertEqual(self.call("POST", path, windows[owner], json=payload), receipt)
-                fresh = dict(payload, **{kind + "_job_id": str(uuid4())})
-                self.assertEqual(self.call("POST", path, windows[owner], json=fresh, status=409)["detail"], message)
+                other = self.session()
+                fresh = self.payload(kind, self.conversation(other), str(uuid4()))
+                created = self.call("POST", path, other, json=fresh)
+                self.assertEqual(created["status"], "CREATED")
+                self.assertEqual(self.call("POST", path, other, json=fresh), created)
+
+    @patch("api.sessions.monotonic", return_value=0)
+    def test_idle_boundary_and_repeated_cleanup(self, clock):
+        older = self.session()
+        clock.return_value = 1
+        exact = self.session()
+        clock.return_value = 2
+        active = self.session()
+        cid = self.conversation(active)
+        jid, _, _ = self.unconfirmed_write("formula", active, cid)
+        clock.return_value = DAY + 1
+        self.session()
+        self.session()
+        for expired in (older, exact):
+            error = self.call("POST", "/conversations", expired, status=401)
+            self.assertIn("새로고침", error["detail"])
+        self.assertEqual(self.call("GET", f"/formula-jobs/{jid}", active)["status"], "APPLYING")
+        clock.return_value += DAY - 1
+        self.session()
+        self.call("GET", f"/conversations/{cid}", active)
+
+    @patch("api.sessions.monotonic", return_value=0)
+    def test_failed_request_refreshes_activity_until_next_cleanup(self, clock):
+        headers = self.session()
+        clock.return_value = DAY + 1
+        self.call("GET", f"/conversations/{uuid4()}", headers, status=404)
+        clock.return_value += DAY - 1
+        self.session()
+        self.assertIsNotNone(app.state.sessions.get(headers["X-Session-ID"]))
+        clock.return_value += 1
+        self.session()
+        self.call("POST", "/conversations", headers, status=401)
+
+    @patch("api.sessions.monotonic", return_value=0)
+    def test_unexpected_error_protects_recovery_until_response_ends(self, clock):
+        for delay, idle, status in ((5, DAY - 1, 200), (5, DAY, 401), (DAY, 0, 200)):
+            with self.subTest(delay=delay, idle=idle):
+                headers = self.session()
+                cid = self.conversation(headers)
+                jid, _, _ = self.unconfirmed_write("operation", headers, cid)
+                session = app.state.sessions.get(headers["X-Session-ID"])
+                previous = session.last_activity
+                clock.return_value += 1
+                during_send = []
+
+                async def delayed_response(scope, receive, send):
+                    async def delayed_send(message):
+                        if message["type"] == "http.response.body":
+                            clock.return_value += delay
+                            if delay >= DAY:
+                                self.session()
+                            during_send.append((session.active_requests, session.last_activity))
+                            clock.reset_mock()
+                        await send(message)
+
+                    await app(scope, receive, delayed_send)
+
+                with patch.object(session.conversations, "create", side_effect=RuntimeError("boom")):
+                    response = TestClient(delayed_response, raise_server_exceptions=False).post(
+                        "/conversations", headers=headers)
+                self.assertEqual(response.status_code, 500)
+                self.assertEqual(response.json(), {"detail": INTERNAL_ERROR})
+                self.assertEqual(during_send, [(1, previous)])
+                clock.assert_called_once_with()
+                self.assertEqual((session.active_requests, session.last_activity), (0, clock.return_value))
+
+                clock.return_value += idle
+                self.session()
+                pending = self.call("GET", "/write-recovery", headers, params={"conversation_id": cid}, status=status)
+                if status == 200:
+                    self.assertEqual([(job["job_id"], job["status"]) for job in pending], [(jid, "UNKNOWN")])
+
+    @patch("api.sessions.monotonic", return_value=0)
+    def test_idle_session_releases_documents_and_unconfirmed_writes(self, clock):
+        for kind in ("operation", "formula"):
+            with self.subTest(kind=kind):
+                headers = self.session()
+                cid = self.conversation(headers)
+                did = str(uuid4())
+                page = DocumentPage(page_number=1, text="합성 문서", readable=True)
+                with patch("api.documents.extract_in_process", return_value=[page]):
+                    self.call("POST", f"/conversations/{cid}/documents/{did}", headers,
+                              params={"filename": "test.pdf"}, content=b"%PDF-1.7")
+                jid, _, _ = self.unconfirmed_write(kind, headers, cid)
+                session = app.state.sessions.get(headers["X-Session-ID"])
+                conversation = session.conversations._conversations[cid]
+                job = (session.operation_jobs if kind == "operation" else session.formula_jobs)[jid]
+                records = [ref(conversation), ref(conversation.documents[did]), ref(job)]
+                del session, conversation, job
+                clock.return_value += DAY
+                self.session()
+                self.call("GET", "/write-recovery", headers, params={"conversation_id": cid}, status=401)
+                gc.collect()
+                self.assertEqual([record() for record in records], [None, None, None])
+
+    def test_turn_limit_and_recent_three_pairs(self):
+        headers = self.session()
+        cid = self.conversation(headers)
+        with patch("services.chat.service.route_request") as route:
+            for index in range(1, 101):
+                route.return_value = (RequestDecision(intent="general", answer=f"답{index}"), [])
+                payload = dict(conversation_id=cid, request_id=str(uuid4()), message=f"질문{index}")
+                reply = self.call("POST", "/chat", headers, json=payload)
+            self.assertEqual([item.content for item in route.await_args.args[1]],
+                             ["질문97", "답97", "질문98", "답98", "질문99", "답99", "질문100"])
+            self.assertEqual(self.call("POST", "/chat", headers, json=payload), reply)
+            error = self.call("POST", "/chat", headers, json=dict(payload, request_id=str(uuid4())), status=409)
+            self.assertEqual(error["detail"], "개발용 대화 길이 제한입니다. 새 대화를 시작하세요.")
+            self.assertEqual(route.await_count, 100)
+
+
+class SessionActivityTests(unittest.IsolatedAsyncioTestCase):
+    @patch("api.sessions.monotonic", return_value=0)
+    async def test_cancelled_request_releases_session(self, clock):
+        self.enterContext(patch("main.create_runtime"))
+        await self.enterAsyncContext(app.router.lifespan_context(app))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            sid = (await client.post("/sessions")).json()["session_id"]
+            session = app.state.sessions.get(sid)
+            clock.return_value = 5
+            with patch.object(session.conversations, "create", side_effect=asyncio.CancelledError):
+                with self.assertRaises(asyncio.CancelledError):
+                    await client.post("/conversations", headers={"X-Session-ID": sid})
+            self.assertEqual((session.active_requests, session.last_activity), (0, 5))
+
+    @patch("api.sessions.monotonic", return_value=0)
+    async def test_overlapping_requests_protect_session_until_last_response(self, clock):
+        self.enterContext(patch("main.create_runtime"))
+        await self.enterAsyncContext(app.router.lifespan_context(app))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            sid = (await client.post("/sessions")).json()["session_id"]
+            headers = {"X-Session-ID": sid, "Content-Type": "application/json"}
+            cid = (await client.post("/conversations", headers=headers)).json()["conversation_id"]
+
+            async def body():
+                self.assertEqual((await client.post("/conversations", headers=headers)).status_code, 200)
+                clock.return_value = DAY + 1
+                self.assertEqual((await client.post("/sessions")).status_code, 200)
+                yield json.dumps(dict(conversation_id=cid, request_id=str(uuid4()), message="질문")).encode()
+
+            async def route(*args, **kwargs):
+                clock.return_value += DAY
+                self.assertEqual((await client.post("/sessions")).status_code, 200)
+                return RequestDecision(intent="general", answer="답"), []
+
+            with patch("services.chat.service.route_request", new=route):
+                response = await client.post("/chat", headers=headers, content=body())
+            self.assertEqual(response.status_code, 200, response.text)
+            clock.return_value += DAY - 1
+            await client.post("/sessions")
+            self.assertIsNotNone(app.state.sessions.get(sid))
+            clock.return_value += 1
+            await client.post("/sessions")
+            self.assertEqual((await client.get(f"/conversations/{cid}", headers=headers)).status_code, 401)

@@ -1,7 +1,7 @@
 import time
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 
 from api.sessions import Session
 from api.schemas import ChatRequest, ChatResponse
@@ -21,11 +21,7 @@ async def health() -> dict[str, str]:
 
 @router.post("/conversations")
 async def create_conversation(session: Session):
-    try:
-        conversation_id = await session.conversations.create()
-    except ValueError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
-    return {"conversation_id": conversation_id}
+    return {"conversation_id": await session.conversations.create()}
 
 
 @router.get("/conversations/{conversation_id}")
