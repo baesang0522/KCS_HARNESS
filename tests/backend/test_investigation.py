@@ -26,18 +26,18 @@ class InvestigationTests(unittest.IsolatedAsyncioTestCase):
         from repositories.conversation_repository import MemoryConversationRepository
         repository = MemoryConversationRepository()
         cid = await repository.create()
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(conversations=repository)))
+        session = SimpleNamespace(conversations=repository)
         async with repository.edit(cid) as conversation:
             conversation.investigation.goal = '저장된 조사'
             pending = conversation.investigation.model_copy(deep=True)
             pending.goal = '아직 추출 중인 조사'
             pending.revision += 1
-            result = await asyncio.wait_for(read_investigation(UUID(cid), request), 0.5)
+            result = await asyncio.wait_for(read_investigation(UUID(cid), session), 0.5)
             self.assertEqual(result['goal'], '저장된 조사')
             result['document_notes']['local-only'] = ['응답 수정']
             self.assertEqual(conversation.investigation.document_notes, {})
             conversation.investigation = pending
-        committed = await read_investigation(UUID(cid), request)
+        committed = await read_investigation(UUID(cid), session)
         self.assertEqual(committed['goal'], '아직 추출 중인 조사')
         self.assertEqual(committed['revision'], 1)
 

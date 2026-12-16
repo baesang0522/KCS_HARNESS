@@ -56,8 +56,8 @@ def find(state, kind, job_id, conversation_id):
 
 def ensure_resolved(state, source, exclude=None):
     for jobs in (state.operation_jobs, state.formula_jobs):
-        for key, job in jobs.items():
-            if key != exclude and job.status in {"APPLYING", "UNKNOWN"} and job.source.worksheet_id == source.worksheet_id and getattr(job.source, "table_id", None) == getattr(source, "table_id", None):
+        for job in jobs.values():
+            if job is not exclude and job.status in {"APPLYING", "UNKNOWN"} and job.source.worksheet_id == source.worksheet_id and getattr(job.source, "table_id", None) == getattr(source, "table_id", None):
                 raise ConflictError("이 작업표의 이전 쓰기가 미확인 상태입니다. ‘쓰기 결과 확인’에서 결과를 확인한 뒤 진행하세요.")
 
 

@@ -9,6 +9,7 @@ import httpx
 from fastapi import FastAPI
 from langchain_core.messages import AIMessage
 
+from session_fixture import session_headers
 from api.chat import router
 from api.errors import service_error_response
 from repositories.conversation_repository import (
@@ -108,7 +109,7 @@ class AdviceProgressTests(unittest.IsolatedAsyncioTestCase):
         )
         async with self.repo.edit(self.cid) as conversation:
             await conversation.save_turn(self.turn)
-        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url='http://test')
+        self.client = httpx.AsyncClient(headers=session_headers(self.app), transport=httpx.ASGITransport(app=self.app), base_url='http://test')
         self.progress_url = f'/conversations/{self.cid}/requests/{self.rid}/recommendation-progress'
 
     async def asyncTearDown(self):

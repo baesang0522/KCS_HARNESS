@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from langchain_core.messages import AIMessage
 
+from session_fixture import session_headers
 from agents.request_graph import run_request_graph
 from agents.request_router import RequestDecision
 from repositories.conversation_repository import MemoryConversationRepository
@@ -89,7 +90,7 @@ class FailureLifecycleTests(unittest.IsolatedAsyncioTestCase):
             model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[failure, AIMessage(content='', tool_calls=[
                 dict(name='ask_user', args={'question':'어느 열을 비교할까?'}, id='next')])]))
             app.state.runtime = SimpleNamespace(model=SimpleNamespace(bind_tools=lambda *a, **k:model), tools_prompt='test')
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+            async with httpx.AsyncClient(headers=session_headers(app), transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
                 rid = str(uuid4())
                 with patch('api.chat.log_chat') as log:
                     response = await client.post('/chat', json=dict(conversation_id=cid, request_id=rid, message='비교'))

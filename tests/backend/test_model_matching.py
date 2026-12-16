@@ -5,6 +5,7 @@ import json
 from unittest.mock import AsyncMock
 
 from langchain_core.messages import HumanMessage
+from session_fixture import session_headers
 from agents.request_router import route_request
 from models.codex_adapter import CodexModel
 from types import SimpleNamespace
@@ -86,7 +87,7 @@ class ModelMatchingTests(unittest.TestCase):
             status='confirmed',source_document_id=self.did,source_pages=[1])]
         self.source=dict(operation_job_id=str(uuid4()),conversation_id=self.cid,**{k:v for k,v in self.workspace.items() if k!='sheet_name'},
             row_start=1,row_count=10,model_spec_column_id='model',operation=dict(kind='extract',column_ids=['model'],extraction_mode='pdf'))
-        self.client=TestClient(self.app)
+        self.client=TestClient(self.app, headers=session_headers(self.app))
 
     def url(self, action):
         return f"/operation-jobs/{self.source['operation_job_id']}/{action}?conversation_id={self.cid}"

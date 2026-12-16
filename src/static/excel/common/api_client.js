@@ -3,7 +3,9 @@
 (function () {
     var apiBase = window.location.pathname.split("/static/excel/")[0];
 
-    async function requestJson(path, options) {
+    var sessionPromise;
+
+    async function fetchJson(path, options) {
         var response;
         try {
             response = await fetch(apiBase + path, options);
@@ -27,6 +29,23 @@
         }
 
         return data;
+    }
+
+    async function requestJson(path, options) {
+        if (!sessionPromise) {
+            sessionPromise = fetchJson("/sessions", {method: "POST", cache: "no-store"}).then(function (data) {
+                if (typeof data.session_id !== "string" || !data.session_id) {
+                    throw new Error("작업창 세션을 시작하지 못했습니다. 다시 시도하세요.");
+                }
+                return data.session_id;
+            }).catch(function (error) {
+                sessionPromise = null;
+                throw error;
+            });
+        }
+        var headers = new Headers(options && options.headers);
+        headers.set("X-Session-ID", await sessionPromise);
+        return fetchJson(path, Object.assign({}, options, {headers: headers}));
     }
 
     function newRequestId() {

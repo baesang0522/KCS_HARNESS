@@ -363,3 +363,60 @@ test('whole-table formula preserves company candidates and intersects item resul
  f.sheet.cells[2][2]='CN';
  assert.deepEqual(Array.from((await f.controller.context()).review_required_column_ids),[f.ids['결과']]);
 });
+
+for (const kind of ['operation', 'formula']) {
+ test(kind + ' recovery before reconnecting persists the review on the original table and blocks finalization', async () => {
+  const f = await setup({count: 1}), {h, host, controller} = f;
+  h.load('workspace/workspace_store.js');
+  h.load('common/write_recovery.js');
+  const store = h.window.workspaceStore, settings = host.context.workbook.settings;
+  settings.load = noop;
+  Object.defineProperty(settings, 'items', {get: () => Array.from(host.settings, ([key, value]) => ({key, value: structuredClone(value)}))});
+  const output = f.ids['결과'], original = {...f.stored, target_column_ids: [output]};
+  await store.save(original);
+  const other = host.workspace(['id', 'other'], [[1, 'old']]);
+  await store.save({...other.work, workspace_id: 'other'});
+  const info = await h.window.workspaceTable.layout(host.context, f.work);
+  const proof = await h.window.writeRecoverySheet.capture(host.context, info.sheet, info,
+   [{row_start: 1, row_count: 1, column_start: 4, column_id: output}], () => [['done']]);
+  f.sheet.cells[1][4] = 'done';
+  const job = {kind, job_id: 'lost', conversation_id: 'old', worksheet_id: f.work.worksheet_id, evidence: proof};
+  let cid = 'old', checked = false;
+  const recovery = h.window.createWriteRecovery({messages: h.messages, getConversationId: () => cid,
+   getWorkspace: controller.referenceTarget, isBusy: () => false, setBusy: noop, onRecovered: controller.recovered,
+   api: {requestJson: async (url, options) => {
+    if (!options) {
+     const tracked = new URL(url, 'https://test').searchParams.getAll('job_id');
+     return checked && !tracked.includes('lost') ? [] : [{...job, status: checked ? 'APPLIED' : 'UNKNOWN', checks: []}];
+    }
+    assert.match(url, /\/check\?conversation_id=old$/);
+    assert.deepEqual(JSON.parse(options.body).values, [proof.blocks[0].expected]);
+    checked = true;
+    return {...job, status: 'APPLIED', checks: [{result: 'completed'}]};
+   }}});
+  if (kind === 'operation') recovery.remember('lost', () => assert.fail('stale callback'));
+  cid = 'new'; controller.reset(); recovery.reset();
+  await recovery.refresh();
+  const add = settings.add;
+  settings.add = () => { throw Error('작업표 정보 저장 실패'); };
+  await h.action('현재 값 대조').emit('click');
+  assert.match(h.chatText(), /작업표 정보 저장 실패/);
+  settings.add = add;
+  await recovery.refresh();
+  await h.action('현재 값 대조').emit('click');
+  await recovery.refresh();
+  assert.equal(h.action('현재 값 대조'), undefined);
+  assert.equal(checked, true);
+  assert.equal((await store.current()).workspace_id, 'other');
+  await h.workspaceActions.restore();
+  assert.deepEqual(Array.from((await controller.context()).review_required_column_ids), []);
+  const saved = (await store.list()).find(work => work.workspace_id === original.workspace_id);
+  await store.save(saved);
+  await h.workspaceActions.restore();
+  assert.deepEqual(Array.from((await controller.context()).review_required_column_ids), [output]);
+  await controller.recordFinal(); await h.messages.command('적용');
+  assert.match(f.messages.at(-1), /재처리한 뒤 다시 확정/);
+  assert.equal((await store.current()).finalized, null);
+  assert.equal(host.writes.length, 0);
+ });
+}

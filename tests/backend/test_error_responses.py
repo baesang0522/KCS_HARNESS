@@ -7,6 +7,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from session_fixture import session_headers
 from main import app
 from services.errors import SHARED_MESSAGES
 from services.operations.jobs import CreateOperationJob
@@ -34,7 +35,7 @@ class ErrorResponseTests(unittest.TestCase):
     def setUp(self):
         app.state.conversations = MemoryConversationRepository()
         app.state.operation_jobs = {}
-        self.client = TestClient(app)
+        self.client = TestClient(app, headers=session_headers(app))
         self.payload = dict(operation_job_id=str(uuid4()), conversation_id=str(uuid4()), workspace_id=str(uuid4()),
                             worksheet_id='sheet', table_id='table', task_type='model_normalization',
                             model_spec_column_id='model', row_start=1, row_count=90000)

@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from session_fixture import session_headers
 from api.operation_jobs import router
 from api.errors import service_error_response
 from repositories.conversation_repository import MemoryConversation, MemoryConversationRepository
@@ -89,7 +90,7 @@ class SupplierMatchingTests(unittest.TestCase):
             title='회사',description='원문',status='confirmed',source_document_id=self.did,source_pages=[1])]
         self.source=dict(operation_job_id=str(uuid4()),conversation_id=self.cid,**{k:v for k,v in self.workspace.items() if k!='sheet_name'},
             row_start=1,row_count=10,operation=dict(kind='match_suppliers',column_ids=['company']))
-        self.client=TestClient(self.app)
+        self.client=TestClient(self.app, headers=session_headers(self.app))
 
     def create(self):
         response=self.client.post('/operation-jobs',json=self.source)

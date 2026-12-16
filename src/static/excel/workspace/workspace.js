@@ -565,10 +565,20 @@
             },
             recoveryWorkspace: function () { return workspace; },
             recovered: async function (receipt) {
-                if (!workspace || workspace.worksheet_id !== receipt.worksheet_id || !receipt.evidence || String(workspace.table_id) !== receipt.evidence.table_id) return;
+                var evidence = receipt.evidence;
+                if (!evidence || evidence.table_id == null) return;
+                var ids = Array.from(new Set(evidence.blocks.map(function (block) { return block.column_id; })));
+                function matches(work) {
+                    return work && work.worksheet_id === evidence.worksheet_id && String(work.table_id) === evidence.table_id;
+                }
+                function mark(work) {
+                    dependencies.register(work, {input_ids: [], output_ids: ids, needs_review: true, full: false, scope_key: null});
+                    work.last_result_column_ids = ids;
+                    work.finalized = null;
+                }
+                if (!matches(workspace)) return window.workspaceStore.updateRecovered(matches, mark);
                 await refresh();
-                var ids = Array.from(new Set(receipt.evidence.blocks.map(function (b) { return b.column_id; })));
-                dependencies.register(workspace, {input_ids: [], output_ids: ids, needs_review: true, full: false, scope_key: null});
+                mark(workspace);
                 lastResults = ids; finalized = null; ui.review(workspace); await save();
             },
             resolveFormulaOutput: formula.resolveOutput,

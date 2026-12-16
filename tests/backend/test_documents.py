@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 import httpx
 import pymupdf
 
+from session_fixture import session_headers
 from api.chat import router as chat_router
 from api.documents import router as documents_router
 from api.errors import request_validation_response, service_error_response
@@ -53,7 +54,7 @@ def pdf_bytes(pages=1, encrypted=False):
 class DocumentTests(unittest.TestCase):
     def setUp(self):
         self.app = app_with_documents()
-        self.client = TestClient(self.app)
+        self.client = TestClient(self.app, headers=session_headers(self.app))
         self.cid = self.client.post('/conversations').json()['conversation_id']
         self.base = '/conversations/' + self.cid + '/documents'
         self.did = str(uuid4())
@@ -128,7 +129,7 @@ class DocumentTests(unittest.TestCase):
 class DocumentCancellationTests(unittest.IsolatedAsyncioTestCase):
     async def test_server_cancel_stops_upload_and_never_commits_document(self):
         app = app_with_documents()
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        async with httpx.AsyncClient(headers=session_headers(app), transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
             cid = (await client.post('/conversations')).json()['conversation_id']
             did = str(uuid4())
             base = '/conversations/' + cid

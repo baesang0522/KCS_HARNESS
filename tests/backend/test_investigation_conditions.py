@@ -12,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
+from session_fixture import session_headers
 from agents.request_router import RequestDecision
 from agents.request_tools import build_request_tools
 from api.chat import router as chat_router
@@ -43,7 +44,7 @@ def make_app():
 class InvestigationConditionTests(unittest.TestCase):
     def setUp(self):
         self.app = make_app()
-        self.client = TestClient(self.app)
+        self.client = TestClient(self.app, headers=session_headers(self.app))
         self.cid = self.client.post('/conversations').json()['conversation_id']
         self.base = f'/conversations/{self.cid}/investigation'
         self.conversation = self.app.state.conversations._conversations[self.cid]
@@ -403,7 +404,7 @@ class InvestigationCancellationTests(unittest.IsolatedAsyncioTestCase):
         async def reply(messages):
             entered.set(); await asyncio.Future()
         app.state.runtime = SimpleNamespace(advice_model=SimpleNamespace(ainvoke=reply), settings=SimpleNamespace(llm=SimpleNamespace(timeout_seconds=1)))
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        async with httpx.AsyncClient(headers=session_headers(app), transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
             pending = asyncio.create_task(client.post(f'/conversations/{cid}/investigation/extractions/{rid}', json=dict(document_id=did, revision=0)))
             await asyncio.wait_for(entered.wait(), 2)
             await client.post(f'/conversations/{cid}/requests/{rid}/cancel')

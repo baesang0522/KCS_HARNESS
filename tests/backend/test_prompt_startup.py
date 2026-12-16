@@ -27,7 +27,8 @@ class PromptStartupTests(unittest.TestCase):
               patch('socket.socket.connect', side_effect=AssertionError('startup must not contact a model server'))):
             with TestClient(app) as client:
                 self.assertEqual(client.get('/health').json(), {'status': 'ok'})
-                response = client.post('/conversations')
+                session_id = client.post('/sessions').json()['session_id']
+                response = client.post('/conversations', headers={'X-Session-ID': session_id})
                 self.assertEqual(response.status_code, 200)
                 self.assertIn('conversation_id', response.json())
                 self.assertIn('채팅 작업 설정:', app.state.runtime.tools_prompt)

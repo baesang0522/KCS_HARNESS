@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
+from session_fixture import session_headers
 from api.chat import router as chat_router
 from api.agent_runs import router as agent_router
 from api.operation_jobs import router as operation_router
@@ -44,7 +45,7 @@ class AgentTests(unittest.TestCase):
         app.state.operation_jobs, app.state.formula_jobs = {}, {}
         app.state.runtime = SimpleNamespace(model=Model(), tools_prompt="router",
             settings=SimpleNamespace(llm=SimpleNamespace(timeout_seconds=120)))
-        self.app, self.client = app, TestClient(app)
+        self.app, self.client = app, TestClient(app, headers=session_headers(app))
         self.cid = self.client.post('/conversations').json()['conversation_id']
         self.workspace = dict(workspace_id=str(uuid4()), worksheet_id='sheet', table_id='table', task_type='investigation',
             sheet_name='조사', row_start=1, row_count=3, target_column_ids=['name'],
