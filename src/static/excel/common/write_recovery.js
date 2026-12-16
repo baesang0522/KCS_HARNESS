@@ -1,9 +1,6 @@
 "use strict";
 (function () {
-    async function digest(values) {
-        var hash = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(values)));
-        return Array.from(new Uint8Array(hash), function (b) { return b.toString(16).padStart(2, "0"); }).join("");
-    }
+    var digest = window.jsonDigest;
     async function readBlock(context, sheet, block, identityIndex) {
         var range = sheet.getRangeByIndexes(block.row_start, block.column_start, block.row_count, 1);
         range.load("values");

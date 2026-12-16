@@ -13,7 +13,9 @@ async function fixture(rows, scopeRows = 1, withFilter = true) {
     h.window.sourceColumns={list:async()=>[]};
     h.window.createMappingEditor=()=>({reset(){},get:()=>[],set(){},catalog(){},bind(){}});
     h.window.createSimilarityController=()=>({reset(){},show(){},busy(){}});
-    const api={newRequestId:()=> 'job',requestJson:async(url,options)=>{
+    h.window.location = {pathname: '/static/excel/taskpane-current.html'};
+    h.load('common/api_client.js');
+    const api={newRequestId:h.window.apiClient.newRequestId,requestJson:async(url,options)=>{
         const body=JSON.parse(options.body);requests.push({url,body});
         if (h.beforeResponse) await h.beforeResponse(url,body);
         if(url==='/operation-jobs'){job={source:body};return job;}
@@ -25,7 +27,9 @@ async function fixture(rows, scopeRows = 1, withFilter = true) {
     ['workspace/workspace_sheet.js','workspace/table_reader.js','operations/operations_sheet.js','operations/operations_ui.js',
         'operations/operation_jobs.js','operations/operations.js','formula/workspace_formula.js','workspace/workspace_ui.js','workspace/result_dependencies.js','workspace/workspace_actions.js','workspace/workspace.js'].forEach(h.load);
     h.captureWorkspaceActions();
-    controller=h.window.createWorkspaceController({messages:h.messages,api,getConversationId:()=> 'conversation',isBusy:()=>busy,
+    h.load('common/write_recovery.js');
+    const recovery=h.window.createWriteRecovery({api,getConversationId:()=> 'conversation',getWorkspace:()=>stored});
+    controller=h.window.createWorkspaceController({messages:h.messages,api,recovery,getConversationId:()=> 'conversation',isBusy:()=>busy,
         setBusy:v=>{busy=v;controller?.setBusy(v);},complete:text=>completed.push(text),enterConversation(){}});
     const node=id=>h.document.getElementById(id);
     await h.workspaceActions.restore();
@@ -43,11 +47,15 @@ test('explicit all-scope condition previews the whole current table, hides group
     assert.equal(f.node('op-new-placement'),null);assert.equal(f.node('op-result'),null);
     assert.match(f.h.chatText(),/AB-12/);
     assert.match(f.h.chatText(),/2행 중 2행/);
-    assert.equal(f.requests.find(r=>r.url==='/operation-jobs').body.row_count,3);
+    const source = f.requests.find(r=>r.url==='/operation-jobs').body;
+    assert.match(source.operation_job_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    assert.equal(source.row_count,3);
     assert.equal(f.requests.find(r=>r.url==='/operation-jobs').body.row_filter,null);
     assert.equal(f.requests.find(r=>r.url==='/operation-jobs').body.operation.condition_scope,'all');
     await f.h.messages.command('적용');
     assert.deepEqual(f.sheet.cells.slice(1).map(r=>r[2]),['재확인','=1+1','재확인']);
+    const proof = f.requests.find(r=>r.url.startsWith('/write-recovery/operation/'+source.operation_job_id+'/evidence?'));
+    assert.match(proof.body.blocks[0].expected, /^[0-9a-f]{64}$/);
     assert.equal(f.table.columns.items.length,3);
     assert.equal(f.getStored().row_filter.value,'old','one request must not change the persisted analysis filter');
     // Returning to normal operations must restore settings and management.

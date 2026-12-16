@@ -1,5 +1,6 @@
 """폴더 이동 후 실제 페이지의 자산 경로와 캐시 버전을 검사한다."""
 import hashlib
+import re
 from html.parser import HTMLParser
 from pathlib import Path
 import unittest
@@ -27,7 +28,13 @@ class TaskpaneAssetsTests(unittest.TestCase):
         page = client.get('/static/excel/taskpane-current.html')
         self.assertEqual(page.status_code, 200)
         self.assertEqual(page.headers['cache-control'], 'no-store')
-        self.assertEqual(page.text, client.get('/static/excel/taskpane.html').text)
+        other = client.get('/static/excel/taskpane.html')
+        self.assertEqual(other.headers['cache-control'], 'no-store')
+        key = re.compile(r'<meta id="request-id-key" content="([a-f0-9]{64})">')
+        for html in (page.text, other.text):
+            self.assertEqual(len(key.findall(html)), 1)
+        self.assertNotEqual(key.findall(page.text), key.findall(other.text))
+        self.assertEqual(key.sub('', page.text), key.sub('', other.text))
         parser = Assets()
         parser.feed(page.text)
         paths = [urlsplit(url).path for url in parser.urls]
@@ -38,6 +45,10 @@ class TaskpaneAssetsTests(unittest.TestCase):
                 self.assertEqual(asset.status_code, 200)
                 self.assertEqual(parse_qs(urlsplit(url).query)['v'][0], hashlib.sha256(asset.content).hexdigest()[:12])
         for dependency, consumer in (
+            ('vendor/sha256.min.js', 'common/api_client.js'),
+            ('vendor/sha256.min.js', 'common/json_digest.js'),
+            ('common/json_digest.js', 'workspace/result_dependencies.js'),
+            ('common/json_digest.js', 'common/write_recovery.js'),
             ('workspace/table_reader.js', 'operations/operations_sheet.js'),
             ('workspace/table_reader.js', 'recommendation/recommendation_sheet.js'),
             ('formula/workspace_formula.js', 'workspace/workspace.js'),

@@ -137,9 +137,26 @@ test('new matching rows and deleted input columns mark the associated results fo
  const g=await setup();await g.apply('회사');g.table.columns.items.splice(1,1);g.sheet.cells.forEach(row=>row.splice(1,1));
  assert.deepEqual(Array.from((await g.controller.context()).review_required_column_ids),[g.ids['결과']]);
 });
+test('legacy sorted SHA-256 records ignore row moves and flag edited source cells', async () => {
+ const f = await setup(), deps = f.h.window.resultDependencies, work = f.stored;
+ const values = [[2, '한글😀'], [1, 17], [4, ''], [3, '']];
+ f.sheet.cells.splice(1, 4, ...values.map(([id, value]) => [id, value, '', '', '', '', '']));
+ const record = await deps.formula(work, {row_start: 1, row_count: 4, input_columns: [{column_id: f.ids['회사']}]});
+ const legacy = rows => require('node:crypto').createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+ const sorted = [[1, 17], [2, '한글😀'], [3, ''], [4, '']];
+ assert.equal(record.digest, legacy(sorted));
+ assert.equal(record.coverage, legacy(sorted.map(([id]) => [id])));
+ deps.register(work, {...record, digest: legacy(sorted), output_ids: [f.ids['결과']]});
+ f.sheet.cells.splice(1, 4, ...f.sheet.cells.slice(1).reverse());
+ await deps.reconcile(work);
+ assert.deepEqual(Array.from(deps.required(work)), []);
+ f.sheet.cells[1][1] = '변경';
+ await deps.reconcile(work);
+ assert.deepEqual(Array.from(deps.required(work)), [f.ids['결과']]);
+});
 test('dependency preparation failure stops before writing cells',async()=>{
- const f=await setup(),before=structuredClone(f.sheet.cells);f.h.window.crypto={};
- await f.apply('회사');assert.deepEqual(f.sheet.cells,before);assert.match(f.messages.at(-1),/결과 변경 확인 기능/);
+ const f=await setup(),before=structuredClone(f.sheet.cells);f.h.window.jsonDigest=async()=>{throw Error('해시 계산 실패');};
+ await f.apply('회사');assert.deepEqual(f.sheet.cells,before);assert.match(f.messages.at(-1),/해시 계산 실패/);
 });
 test('partial formula output cannot clear an older whole-column review flag',async()=>{
  const f=await setup();await f.apply('회사');f.sheet.cells[1][1]='changed';await f.controller.context();

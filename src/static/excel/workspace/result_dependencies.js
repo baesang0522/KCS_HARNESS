@@ -1,12 +1,9 @@
 "use strict";
 (function () {
     var table = window.workspaceTable, sheet = window.operationsSheet;
-    async function digest(rows) {
-        if (!window.crypto || !window.crypto.subtle) throw new Error("결과 변경 확인 기능을 사용할 수 없습니다. 추가 기능의 연결 환경을 확인하세요.");
+    function digest(rows) {
         rows.sort(function (a, b) { return a[0] - b[0]; });
-        var bytes = new TextEncoder().encode(JSON.stringify(rows));
-        var hash = await window.crypto.subtle.digest("SHA-256", bytes);
-        return Array.from(new Uint8Array(hash), function (value) { return value.toString(16).padStart(2, "0"); }).join("");
+        return window.jsonDigest(rows);
     }
     function referenced(record) {
         return Array.from(new Set(record.input_ids.concat((record.links || []).map(function (link) { return link.input_id; }), sheet.filterColumns(record.filter), sheet.filterColumns(record.condition))));

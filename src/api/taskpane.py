@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import secrets
 from pathlib import Path
 
 from fastapi import APIRouter
@@ -27,4 +28,5 @@ def taskpane():
     html = html.replace("__SERVER_ERROR_MESSAGES__", messages)
     build = hashlib.sha256(html.encode()).hexdigest()[:12]
     html = html.replace('name="kcs-ui-version" content="local"', f'name="kcs-ui-version" content="{build}"')
+    html = html.replace('__REQUEST_ID_KEY__', secrets.token_hex(32))
     return HTMLResponse(html, headers={"Cache-Control": "no-store"})

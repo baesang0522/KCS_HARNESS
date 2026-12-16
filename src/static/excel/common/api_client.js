@@ -48,11 +48,12 @@
         return fetchJson(path, Object.assign({}, options, {headers: headers}));
     }
 
+    var requestSequence = 0;
     function newRequestId() {
-        // HTTP 개발 환경에서도 사용할 수 있는 UUID 생성
-        var bytes = new Uint8Array(16);
-        window.crypto.getRandomValues(bytes);
-
+        // 작업창별 서버 난수 키와 순번으로 네트워크 왕복 없이 UUID 난수 비트를 얻는다.
+        var key = document.getElementById("request-id-key").getAttribute("content");
+        if (!/^[0-9a-f]{64}$/.test(key)) throw new Error("요청 ID를 준비하지 못했습니다. 작업창을 새로고침하세요.");
+        var bytes = window.sha256.hmac.array(key, String(++requestSequence)).slice(0, 16);
         bytes[6] = (bytes[6] & 15) | 64;
         bytes[8] = (bytes[8] & 63) | 128;
 
