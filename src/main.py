@@ -14,6 +14,12 @@ from services.errors import ServiceError
 from runtime import create_runtime
 
 
+class TaskpaneApp(FastAPI):
+    def build_middleware_stack(self):
+        # 기본 ServerErrorMiddleware가 500 응답을 보내는 동안에도 세션을 보호한다.
+        return SessionActivityMiddleware(super().build_middleware_stack())
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.runtime = create_runtime()
@@ -23,13 +29,13 @@ async def lifespan(app: FastAPI):
 
     yield
 
-app = FastAPI(
+
+app = TaskpaneApp(
     title="KCS Harness",
     version="0.0.1",
     lifespan=lifespan,
 )
 
-app.add_middleware(SessionActivityMiddleware)
 app.include_router(router)
 app.mount(
     "/static",

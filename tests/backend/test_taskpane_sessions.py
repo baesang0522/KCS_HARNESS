@@ -1,3 +1,4 @@
+import asyncio
 import gc
 import json
 import unittest
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 from agents.request_router import RequestDecision
 from main import app
 from services.documents.schemas import DocumentPage
+from services.errors import INTERNAL_ERROR
 from services.formula.schemas import FormulaPlan
 
 DAY = 24 * 60 * 60
@@ -195,6 +197,45 @@ class TaskpaneSessionTests(unittest.TestCase):
         self.call("POST", "/conversations", headers, status=401)
 
     @patch("api.sessions.monotonic", return_value=0)
+    def test_unexpected_error_protects_recovery_until_response_ends(self, clock):
+        for delay, idle, status in ((5, DAY - 1, 200), (5, DAY, 401), (DAY, 0, 200)):
+            with self.subTest(delay=delay, idle=idle):
+                headers = self.session()
+                cid = self.conversation(headers)
+                jid, _, _ = self.unconfirmed_write("operation", headers, cid)
+                session = app.state.sessions.get(headers["X-Session-ID"])
+                previous = session.last_activity
+                clock.return_value += 1
+                during_send = []
+
+                async def delayed_response(scope, receive, send):
+                    async def delayed_send(message):
+                        if message["type"] == "http.response.body":
+                            clock.return_value += delay
+                            if delay >= DAY:
+                                self.session()
+                            during_send.append((session.active_requests, session.last_activity))
+                            clock.reset_mock()
+                        await send(message)
+
+                    await app(scope, receive, delayed_send)
+
+                with patch.object(session.conversations, "create", side_effect=RuntimeError("boom")):
+                    response = TestClient(delayed_response, raise_server_exceptions=False).post(
+                        "/conversations", headers=headers)
+                self.assertEqual(response.status_code, 500)
+                self.assertEqual(response.json(), {"detail": INTERNAL_ERROR})
+                self.assertEqual(during_send, [(1, previous)])
+                clock.assert_called_once_with()
+                self.assertEqual((session.active_requests, session.last_activity), (0, clock.return_value))
+
+                clock.return_value += idle
+                self.session()
+                pending = self.call("GET", "/write-recovery", headers, params={"conversation_id": cid}, status=status)
+                if status == 200:
+                    self.assertEqual([(job["job_id"], job["status"]) for job in pending], [(jid, "UNKNOWN")])
+
+    @patch("api.sessions.monotonic", return_value=0)
     def test_idle_session_releases_documents_and_unconfirmed_writes(self, clock):
         for kind in ("operation", "formula"):
             with self.subTest(kind=kind):
@@ -234,6 +275,19 @@ class TaskpaneSessionTests(unittest.TestCase):
 
 
 class SessionActivityTests(unittest.IsolatedAsyncioTestCase):
+    @patch("api.sessions.monotonic", return_value=0)
+    async def test_cancelled_request_releases_session(self, clock):
+        self.enterContext(patch("main.create_runtime"))
+        await self.enterAsyncContext(app.router.lifespan_context(app))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            sid = (await client.post("/sessions")).json()["session_id"]
+            session = app.state.sessions.get(sid)
+            clock.return_value = 5
+            with patch.object(session.conversations, "create", side_effect=asyncio.CancelledError):
+                with self.assertRaises(asyncio.CancelledError):
+                    await client.post("/conversations", headers={"X-Session-ID": sid})
+            self.assertEqual((session.active_requests, session.last_activity), (0, 5))
+
     @patch("api.sessions.monotonic", return_value=0)
     async def test_overlapping_requests_protect_session_until_last_response(self, clock):
         self.enterContext(patch("main.create_runtime"))
