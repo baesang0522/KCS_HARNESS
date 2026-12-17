@@ -12,6 +12,7 @@ import httpx
 from langchain_core.messages import AIMessage
 from openai import APITimeoutError
 
+from main import TaskpaneApp
 from session_fixture import session_headers
 from services.documents.schemas import ReferenceDocument
 from services.errors import DocumentError
@@ -21,7 +22,7 @@ from test_pdf_tables import table_pdf
 
 class PDFDiagnosticsTests(unittest.TestCase):
     def setUp(self):
-        self.app = make_app()
+        self.app = make_app(TaskpaneApp)
         self.client = TestClient(self.app, headers=session_headers(self.app))
         self.cid = self.client.post('/conversations').json()['conversation_id']
         self.did = str(uuid4())
@@ -55,6 +56,7 @@ class PDFDiagnosticsTests(unittest.TestCase):
                 self.assertNotIn('PRIVATE', str(events))
                 failure, = [e for e in events if e['level'] == 'ERROR']
                 self.assertEqual((failure['conversation_id'], failure['document_id']), (self.cid, self.did))
+                self.assertEqual(failure['event'], 'pdf.upload.failed')
                 self.assertEqual(failure['error_type'], 'DocumentError')
                 self.assertEqual(failure['error_location']['function'], location)
 
@@ -137,7 +139,7 @@ class PDFDiagnosticsTests(unittest.TestCase):
         self.assertEqual(conversation.investigation.revision, 0)
 
     def test_reader_failure_is_distinct_from_model_failure(self):
-        with patch('api.documents.extract_in_process', new=AsyncMock(side_effect=DocumentError('PDF 읽기 실패'))), \
+        with patch('api.documents.extract_in_process', new=AsyncMock(side_effect=DocumentError('PRIVATE PDF 읽기 실패'))), \
                 patch('builtins.print') as output:
             response = self.client.post(f'/conversations/{self.cid}/documents/{self.did}?filename=models.pdf',
                                         content=b'%PDF-test')
@@ -146,3 +148,9 @@ class PDFDiagnosticsTests(unittest.TestCase):
         self.assertEqual([item['event'] for item in events],
                          ['pdf.upload.received', 'pdf.read.started', 'pdf.read.failed'])
         self.assertEqual(events[-1]['error_type'], 'DocumentError')
+        self.assertNotIn(self.did, self.app.state.conversations._conversations[self.cid].documents)
+        self.assertNotIn('PRIVATE', str(events))
+        failure, = [e for e in events if e['level'] == 'ERROR']
+        self.assertEqual(failure['event'], 'pdf.read.failed')
+        self.assertEqual((failure['conversation_id'], failure['document_id']), (self.cid, self.did))
+        self.assertEqual(failure['error_location']['function'], 'upload_document')

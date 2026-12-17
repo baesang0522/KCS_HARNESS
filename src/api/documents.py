@@ -21,7 +21,7 @@ async def list_documents(conversation_id: UUID, session: Session):
 
 
 @router.post("/{document_id}")
-@diagnostics("pdf.upload.failed")
+@diagnostics("pdf.upload.failed", request_boundary=True)
 async def upload_document(conversation_id: UUID, document_id: UUID, request: Request, session: Session,
                           filename: str = Query(min_length=1, max_length=255)):
     repository = session.conversations

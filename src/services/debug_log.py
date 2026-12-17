@@ -18,20 +18,19 @@ _trace = ContextVar("diagnostics", default=None)
 
 
 @asynccontextmanager
-async def diagnostics(failure_event=None):
+async def diagnostics(failure_event=None, *, request_boundary=False):
     """Graph tasks share only their enclosing request's diagnostics."""
-    if _trace.get() is not None:
-        yield
-        return
-    token = _trace.set({})
+    token = _trace.set({}) if _trace.get() is None else None
     try:
         yield
     except Exception as error:
-        if failure_event:
+        # 세션 안에서도 엔드포인트의 최종 실패는 HTTP 응답으로 변환되기 전에 기록한다.
+        if failure_event and (token is not None or request_boundary):
             log_event(failure_event, level="ERROR", error=error)
         raise
     finally:
-        _trace.reset(token)
+        if token is not None:
+            _trace.reset(token)
 
 
 def started_at():

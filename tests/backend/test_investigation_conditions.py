@@ -26,8 +26,8 @@ from services.investigation.extraction import evidence_sources
 from services.investigation.service import investigation_context
 
 
-def make_app():
-    app = FastAPI()
+def make_app(app_class=FastAPI):
+    app = app_class()
     app.include_router(router)
     app.include_router(documents_router)
     app.include_router(chat_router)
