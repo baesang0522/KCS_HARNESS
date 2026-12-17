@@ -88,7 +88,8 @@
                 if (!snapshot.rows.length) {
                     await options.jobs.status(job, "NO_CHANGE");
                     complete(operation.kind === "dimensions" ? "조건에 맞는 행이 없어. 셀은 변경하지 않았어." : destination ? "현재 범위에 그룹이 빈 행이 없어. 기존 그룹과 점수는 그대로 유지했어." : "현재 작업 범위에 비교할 행이 없어. 셀은 변경하지 않았어.",
-                        {kind: "operation", job_id: job.source.operation_job_id, status: "SUCCEEDED"});
+                        {kind: "operation", job_id: job.source.operation_job_id, status: "SUCCEEDED",
+                            supplierSnapshot: operation.kind === "match_suppliers" ? snapshot : null});
                     return;
                 }
                 var values = [], changed = 0, headers = [], extractedTexts = [], parsingSummary = "";
@@ -148,7 +149,8 @@
                     complete(
                         snapshot.rows.length.toLocaleString() +
                         "행을 확인했습니다. 적용 조건에 따른 변경이 없어 작업을 마쳤습니다.",
-                        {kind: "operation", job_id: job.source.operation_job_id, status: "SUCCEEDED"}
+                        {kind: "operation", job_id: job.source.operation_job_id, status: "SUCCEEDED",
+                            supplierSnapshot: operation.kind === "match_suppliers" ? snapshot : null}
                     );
                     return;
                 }
@@ -330,7 +332,9 @@
 
                 complete(
                     "완료했어. " + (output.mode === "existing" ? "기존 열 ‘" : "새 열 ‘") + result.columns.map(function (column) { return column.header; }).join("’, ‘") + "’에 " + result.row_count.toLocaleString() + "행의 결과를 저장했어. 변경된 값은 " + data.changed.toLocaleString() + "행이야.",
-                    {kind: "operation", job_id: data.job.source.operation_job_id, status: "SUCCEEDED"}
+                    {kind: "operation", job_id: data.job.source.operation_job_id, status: "SUCCEEDED",
+                        supplierSnapshot: data.operation.kind === "match_suppliers" ? data.snapshot : null,
+                        supplierWrites: data.operation.kind === "match_suppliers" ? {rows: writeSnapshot.rows, values: writeValues} : null}
                 );
             } catch (error) {
                 if (!applyRequested) {

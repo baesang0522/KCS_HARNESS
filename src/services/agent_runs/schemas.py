@@ -28,6 +28,7 @@ class ReadRow(StrictModel):
 
 
 class Receipt(StrictModel):
+    unchanged_supplier_job_id: UUID | None = None
     step_id: UUID
     status: Literal["SUCCEEDED", "FAILED", "UNKNOWN"]
     rows: list[ReadRow] | None = None
