@@ -17,6 +17,38 @@ from services.errors import ServiceError
 
 
 class FailureLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_user_cancel_during_model_wait_is_not_a_model_failure(self):
+        import httpx
+        from main import TaskpaneApp
+        from api.chat import router
+        from api.errors import service_error_response
+
+        waiting = asyncio.Event()
+
+        async def wait_for_cancel(messages):
+            waiting.set()
+            await asyncio.Future()
+
+        app = TaskpaneApp()
+        app.include_router(router)
+        app.add_exception_handler(ServiceError, service_error_response)
+        app.state.conversations = MemoryConversationRepository()
+        model = SimpleNamespace(ainvoke=wait_for_cancel)
+        app.state.runtime = SimpleNamespace(model=SimpleNamespace(bind_tools=lambda *a, **k: model), tools_prompt='test')
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test',
+                                     headers=session_headers(app)) as client:
+            cid = await app.state.conversations.create()
+            rid = str(uuid4())
+            with patch('builtins.print') as output:
+                task = asyncio.create_task(client.post('/chat', json=dict(conversation_id=cid, request_id=rid, message='요청')))
+                await asyncio.wait_for(waiting.wait(), 5)
+                cancel = await client.post(f'/conversations/{cid}/requests/{rid}/cancel')
+                self.assertEqual(cancel.json()['status'], 'cancelled')
+                self.assertEqual((await task).status_code, 409)
+            events = [json.loads(call.args[0]) for call in output.call_args_list]
+            self.assertFalse(any(e['level'] == 'ERROR' for e in events))
+            self.assertEqual(events[-1]['event'], 'chat.cancelled')
+
     async def test_chat_failures_release_request_and_preserve_state_for_next_request(self):
         for error, message in [(ConnectionError('secret'), '연결'),
                                (TimeoutError('secret'), '시간'),

@@ -22,6 +22,22 @@ class DebugLogTests(unittest.IsolatedAsyncioTestCase):
     def reply(self, name='ask_user', args=None, call_id='call-1'):
         return AIMessage(content='', tool_calls=[dict(name=name, args=args or {'question': '어느 열?'}, id=call_id)])
 
+    async def test_diagnostic_preparation_preserves_tool_result_and_retry(self):
+        for target, failure in [('tool_input', ValueError()), ('model_input', RuntimeError()),
+                                ('model_output', RuntimeError())]:
+            with self.subTest(target=target), patch('builtins.print'):
+                expected = await run_request_graph(self.runtime(self.reply()), [], {})
+                with patch('agents.request_graph.' + target, side_effect=failure):
+                    runtime = self.runtime(self.reply())
+                    self.assertEqual(await run_request_graph(runtime, [], {}), expected)
+                    self.assertEqual(runtime.model.bind_tools().ainvoke.await_count, 1)
+                    original = TimeoutError('original')
+                    runtime = self.runtime(self.reply(args={'question': []}), original)
+                    with self.assertRaises(TimeoutError) as caught:
+                        await run_request_graph(runtime, [], {})
+                    self.assertIs(caught.exception, original)
+                    self.assertEqual(runtime.model.bind_tools().ainvoke.await_count, 2)
+
     def test_json_redaction_preserves_input_and_flushes(self):
         payload = {'API-Key': 'secret-value', 'nested': [{'password': 'private', 'values': ['한글\n두 줄']}]}
         with patch('builtins.print') as output:

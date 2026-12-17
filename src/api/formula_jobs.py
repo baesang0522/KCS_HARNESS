@@ -80,7 +80,7 @@ async def unknown_preview(formula_job_id: UUID, preview_id: UUID, session: Sessi
 async def failed_preview(formula_job_id: UUID, preview_id: UUID, payload: FormulaPreviewFailure, session: Session):
     job = service.find_formula_job(session.formula_jobs, formula_job_id)
     with job_event("formula.status", job.source, "formula", preview_id=str(preview_id), previous_status=job.status,
-                   reported_status="FAILED") as event:
+                   reported_status="FAILED", replayed=job.status == "FAILED") as event:
         async with session.conversations.edit(str(job.source.conversation_id)):
             result = service.fail_formula_preview(formula_job_id, preview_id, payload.error_message, session.formula_jobs)
             event["status"] = job.status

@@ -41,6 +41,23 @@ class PDFDiagnosticsTests(unittest.TestCase):
         conversation.documents[self.did] = ReferenceDocument(document_id=self.did, filename='ordinary.pdf',
             pages=[dict(page_number=1, text='대상 회사 ACME', readable=True)])
 
+    def test_upload_validation_and_storage_failure_are_logged_once(self):
+        pages = [dict(page_number=1, text='PRIVATE TEXT', readable=True)]
+        for content, location in [(b'PRIVATE', 'upload_document'), (b'%PDF-PRIVATE', 'check_capacity')]:
+            with self.subTest(location=location), patch('builtins.print') as output, \
+                    patch('api.documents.extract_in_process', return_value=pages), \
+                    patch('services.documents.service.MAX_CONVERSATION_TEXT_BYTES', 1):
+                response = self.client.post(f'/conversations/{self.cid}/documents/{self.did}?filename=PRIVATE.pdf',
+                                            content=content)
+                self.assertEqual(response.status_code, 422)
+                self.assertNotIn(self.did, self.app.state.conversations._conversations[self.cid].documents)
+                events = self.events(output)
+                self.assertNotIn('PRIVATE', str(events))
+                failure, = [e for e in events if e['level'] == 'ERROR']
+                self.assertEqual((failure['conversation_id'], failure['document_id']), (self.cid, self.did))
+                self.assertEqual(failure['error_type'], 'DocumentError')
+                self.assertEqual(failure['error_location']['function'], location)
+
     def test_upload_and_direct_table_route_show_progress_without_calling_model(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'models.pdf'

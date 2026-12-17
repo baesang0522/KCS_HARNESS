@@ -55,6 +55,25 @@ class JobLoggingTests(unittest.TestCase):
 
     def apply(self): self.post(self.base+'/apply',dict(mode='new',anchor='in',name='결과'))
 
+    def test_formula_usage_includes_responses_rejected_by_runtime(self):
+        from runtime import CustomsHarness
+
+        good = json.dumps(dict(version=1, summary='질문', actions=[], clarification='조건은?'))
+        for content, status in [(good, 'NEEDS_INPUT'), ('', 'FAILED')]:
+            with self.subTest(status=status):
+                jid = str(uuid4())
+                self.post('/formula-jobs', dict(task_type='formula', conversation_id=self.cid, formula_job_id=jid,
+                    instruction='계산', worksheet_id='sheet', sheet_name='Sheet1', address='Sheet1!A2:A3',
+                    row_start=1, column_start=0, row_count=2, column_count=1, samples=[dict(cells=['1'])]))
+                replies = [AIMessage(content=text, response_metadata=dict(token_usage=dict(total_tokens=count)))
+                           for text, count in [('', 11), (content, 17)]]
+                model = SimpleNamespace(ainvoke=AsyncMock(side_effect=replies))
+                self.app.state.runtime = CustomsHarness(settings=SimpleNamespace(llm=SimpleNamespace(timeout_seconds=1)),
+                    model=model, formula_prompt='test', tools_prompt='test', recommendation_prompt='test')
+                self.assertEqual(self.post('/formula-jobs/'+jid+'/analyze')['status'], status)
+                self.assertEqual(model.ainvoke.await_count, 2)
+                self.assertEqual(self.events()[-1].get('token_usage'), {'total_tokens': 28})
+
     def test_chat_tool_preview_and_applied_share_origin(self):
         self.app.include_router(chat)
         reply = AIMessage(content='', tool_calls=[dict(name='preprocess', id='call-1',
@@ -191,6 +210,9 @@ class JobLoggingTests(unittest.TestCase):
         self.assertEqual(event['job_id'],jid);self.assertEqual(event['origin_request_id'],self.origin)
         self.assertEqual(event['preview_id'],pid);self.assertEqual(event['status'],'FAILED')
         self.assertEqual(event['level'],'ERROR')
+        self.post(base+'/previews/'+pid+'/failed',dict(error_message='출력 범위에 기존 값이 있습니다'))
+        self.assertTrue(self.events()[-1]['replayed'])
+        self.assertEqual([e for e in self.events() if e['level'] == 'ERROR'], [event])
         self.assertNotIn('출력 범위에 기존 값이 있습니다', str(self.output.call_args_list))
 
     def test_cancellation_is_logged_and_still_propagates(self):

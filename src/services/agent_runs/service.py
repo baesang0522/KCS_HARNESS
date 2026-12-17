@@ -272,6 +272,9 @@ async def advance(*, conversation, conversation_id, run_id, payload, runtime, op
             if job:
                 run.observation = job_observation(run.step["job"], job)
             run.status = "UNKNOWN" if receipt.status == "UNKNOWN" or job and job.status in {"APPLYING", "UNKNOWN"} else "FAILED"
+            if run.status == "FAILED" and not (job and (job.status == "FAILED" or getattr(job, "_preview_failed", False))):
+                log_event("agent.advance.failed", level="ERROR", **ids, step_id=receipt.step_id,
+                          job_id=(run.step.get("job") or {}).get("job_id"), status=run.status)
             run.answer = receipt.message or "실행 결과를 확인하지 못했습니다. 자동 재실행하지 않습니다."
             if run.status == "FAILED" and (job is None or job.status not in {"APPLIED", "NO_CHANGE"}):
                 if job and job.status in {"CREATED", "PREVIEW_READY", "NEEDS_INPUT"}:

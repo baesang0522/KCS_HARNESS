@@ -5,7 +5,7 @@ from prompts.loader import load_agent_prompt
 from services.documents.chunks import flatten_sources, group_sources, next_source_chunk
 from services.documents.service import find_document
 from services.documents.tables import split_company_name
-from services.errors import ConflictError, ModelProcessingError, processing_error
+from services.errors import ConflictError, RequestCancelled, ModelProcessingError, processing_error
 from services.debug_log import started_at, diagnostics, log_event, remember
 from models.structured import OutputLengthError, ask
 from services.investigation.schemas import CatalogExtraction, CatalogRule, Condition, Evidence, Extraction, ItemTarget, SupplierTarget
@@ -65,7 +65,7 @@ async def extract_conditions(conversation, payload, runtime, request_id):
         started = started_at()
         while offset < len(entries):
             if request_id in conversation.cancelled_requests:
-                raise ConflictError("사용자가 조사 조건 읽기를 중지했습니다.")
+                raise RequestCancelled("사용자가 조사 조건 읽기를 중지했습니다.")
             base = {"goal": state.goal, "filename": document.filename, "context_pages": group_sources(context),
                     "direct_conditions_count": len(table_conditions)}
             try:
@@ -76,7 +76,7 @@ async def extract_conditions(conversation, payload, runtime, request_id):
             attempt = 0
             while True:
                 if request_id in conversation.cancelled_requests:
-                    raise ConflictError("사용자가 조사 조건 읽기를 중지했습니다.")
+                    raise RequestCancelled("사용자가 조사 조건 읽기를 중지했습니다.")
                 data = {**base, "pages": group_sources(batch), "has_more": offset + len(batch) < len(entries)}
                 attempt += 1
                 remember(offset=offset)
@@ -92,7 +92,7 @@ async def extract_conditions(conversation, payload, runtime, request_id):
                     break
                 except OutputLengthError as error:
                     if request_id in conversation.cancelled_requests:
-                        raise ConflictError("사용자가 조사 조건 읽기를 중지했습니다.") from error
+                        raise RequestCancelled("사용자가 조사 조건 읽기를 중지했습니다.") from error
                     if len(batch) == 1:
                         raise ModelProcessingError(
                             f"PDF {batch[0]['page_number']}쪽의 원문 구절 {batch[0]['source_id']} 하나로 줄여도 "
@@ -186,7 +186,7 @@ async def extract_conditions(conversation, payload, runtime, request_id):
             warnings.extend(warning for warning in extracted.warnings if warning not in warnings)
             offset += len(batch)
     if request_id in conversation.cancelled_requests:
-        raise ConflictError("사용자가 조사 조건 읽기를 중지했습니다.")
+        raise RequestCancelled("사용자가 조사 조건 읽기를 중지했습니다.")
     warnings.extend(apply_catalog_rules(catalog, table_rules))
     next_state.extracted_conditions[document_id] = [item.model_copy(deep=True) for item in next_state.conditions
                                                    if belongs_to_document(item, document_id)]

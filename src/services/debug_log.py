@@ -11,7 +11,7 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from services.errors import (EMPTY_RESPONSE_ERROR, EVIDENCE_ERROR,
-                             RESPONSE_FORMAT_ERROR, TOOL_SETTINGS_ERROR, ServiceError, processing_error)
+                             RESPONSE_FORMAT_ERROR, TOOL_SETTINGS_ERROR, RequestCancelled, ServiceError, processing_error)
 
 
 _trace = ContextVar("diagnostics", default=None)
@@ -39,10 +39,16 @@ def started_at():
         return time.perf_counter()
 
 
+def collect(callback, *args, **kwargs):
+    with suppress(Exception):
+        callback(*args, **kwargs)
+
+
 def remember(**fields):
-    trace = _trace.get()
-    if trace is not None:
-        trace.update(fields)
+    with suppress(Exception):
+        trace = _trace.get()
+        if trace is not None:
+            trace.update(fields)
 
 
 # Free text can itself contain JSON, credentials, cells or PDF excerpts.
@@ -213,6 +219,10 @@ def log_event(event: str, *, level="INFO", error=None, reply=None, prepare=None,
         trace = _trace.get()
         if trace is None:
             trace = {}
+        if isinstance(error, RequestCancelled):
+            event = event.removesuffix(".failed") + ".cancelled"
+            level = "INFO"
+            fields["status"] = "CANCELLED"
         if level == "ERROR" and trace.get("logged"):
             return
         if level == "ERROR" and started is None:
@@ -222,7 +232,7 @@ def log_event(event: str, *, level="INFO", error=None, reply=None, prepare=None,
         if prepare:
             with suppress(Exception):
                 fields.update(prepare())
-        if level != "INFO":
+        if level != "INFO" or isinstance(error, RequestCancelled):
             fields = {**trace.get("ids", {}), **fields}
             for key in ("request_id", "document_id"):
                 if key in trace:
@@ -281,12 +291,16 @@ def job_event(event, source, kind, *, job=None, **details):
     except (Exception, CancelledError) as error:
         log_event(event + ".failed", level="WARNING" if isinstance(error, CancelledError) else "ERROR",
                   **ids, **details, error=error, started=started)
+        with suppress(Exception):
+            if event == "operation.preview" and job is not None and isinstance(error, Exception):
+                job._preview_failed = True
         raise
     else:
         with suppress(Exception):
             if started is not None:
                 details["elapsed_ms"] = round((time.perf_counter() - started) * 1000)
             if event == "operation.preview" and job is not None:
+                job._preview_failed = False
                 counts = job._preview_counts
                 counts["batch_count"] = counts.get("batch_count", 0) + 1
                 for key in ("result_row_count", "changed_count", "elapsed_ms"):
@@ -301,6 +315,9 @@ def job_event(event, source, kind, *, job=None, **details):
                     details.update(job._preview_counts)
                 job._preview_counts.clear()
             failed = status == "FAILED" and not details.get("replayed")
+            if event == "operation.status" and job is not None:
+                failed = failed and not job._preview_failed
+                job._preview_failed = False
             log_event(event + (".failed" if failed else ".completed"),
                       level="ERROR" if failed else "INFO",
                       **ids, **details)

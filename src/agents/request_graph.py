@@ -18,7 +18,7 @@ from agents.request_tools import build_request_tools
 from agents.review_target import check_review_tool, ReviewTargetError
 from services.errors import ModelProcessingError, TOOL_SETTINGS_ERROR
 from services.errors import RepeatedReadError
-from services.debug_log import started_at, diagnostics, log_event, model_input, model_output, remember, tool_input
+from services.debug_log import collect, started_at, diagnostics, log_event, model_input, model_output, remember, tool_input
 from services.investigation.model_context import model_task_context
 from agents.tools.pdf_lookup import build_pdf_lookup_tools
 
@@ -103,11 +103,11 @@ async def run_request_graph(runtime, messages, task_context: dict, *, log_contex
     async def call_model(state: RequestState):
         started = started_at()
         attempt = state["failures"] + 1
-        model_input(model_context, stage="model", attempt=attempt, content=context_json)
+        collect(model_input, model_context, stage="model", attempt=attempt, content=context_json)
         remember(ids=ids, failure_event="model.failed", model_messages=state["messages"], started=started)
         log_event("model.started", **ids, attempt=attempt, context_chars=len(context_json), tool_count=len(tools))
         reply = await model.ainvoke(state["messages"])
-        model_output(reply)
+        collect(model_output, reply)
         if not isinstance(reply, AIMessage):
             raise ModelProcessingError(TOOL_SETTINGS_ERROR)
         log_event("model.completed", **ids, reply=reply, attempt=attempt,
@@ -140,7 +140,7 @@ async def run_request_graph(runtime, messages, task_context: dict, *, log_contex
 
             check_review_tool(task_context, call["name"], call["args"])
             arguments = normalize_column_ids(resolve_named_output(call["args"], task_context), task_context)
-            tool_input(call["name"], arguments)
+            collect(tool_input, call["name"], arguments)
             decision = await selected.ainvoke(arguments)
             lookup = call['name'] in lookup_names
             log_event("tool.completed", **tool_ids, started=started)

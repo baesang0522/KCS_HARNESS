@@ -4,7 +4,7 @@ import json
 import re
 from pydantic import ValidationError
 
-from services.debug_log import diagnostics, log_event, model_input, remember, model_output
+from services.debug_log import collect, diagnostics, log_event, model_input, remember
 from services.errors import ModelProcessingError, ModelResponseError, RESPONSE_FORMAT_ERROR, processing_error
 from services.formula.schemas import CreateFormulaJobRequest, FormulaPlan, range_bounds
 
@@ -109,9 +109,8 @@ async def generate_formula_plan(source, planning_context, runtime) -> FormulaPla
         for attempt in range(2):
             try:
                 try:
-                    model_input(payload, stage="planning", attempt=attempt + 1)
+                    collect(model_input, payload, stage="planning", attempt=attempt + 1)
                     response = await runtime.respond(runtime.formula_prompt, payload)
-                    model_output(response)
                 except ValueError as error:
                     # 모델 호출 자체의 예외를 응답 검증 실패로 재시도하거나 노출하지 않는다.
                     raise processing_error(error) from error

@@ -106,6 +106,7 @@ class JobPreview(StrictModel):
 
 
 class OperationJob(StrictModel):
+    _preview_failed: bool = PrivateAttr(default=False)
     _preview_counts: dict = PrivateAttr(default_factory=dict)
     model_references: list[dict] | None = None
     supplier_references: list[dict] | None = None

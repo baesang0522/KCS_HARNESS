@@ -5,7 +5,7 @@ import re
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from pydantic import ValidationError
 
-from services.debug_log import diagnostics, log_event, model_input, model_output
+from services.debug_log import collect, diagnostics, log_event, model_input, model_output
 from services.errors import ModelProcessingError, RESPONSE_FORMAT_ERROR, EMPTY_RESPONSE_ERROR
 
 
@@ -84,13 +84,13 @@ async def ask(model, prompt: str, stage: str, payload: dict, schema):
                 "추가 열이나 열 설명을 줄인 뒤 다시 요청하세요. 데이터는 생략하지 않았습니다."
             )
 
-        model_input(request_payload, stage=stage, attempt=attempt + 1, content=content)
+        collect(model_input, request_payload, stage=stage, attempt=attempt + 1, content=content)
         reply = await model.ainvoke([
             SystemMessage(content=prompt),
             HumanMessage(content=content),
         ])
 
-        model_output(reply)
+        collect(model_output, reply)
         if not isinstance(reply, AIMessage):
             raise ModelProcessingError(RESPONSE_FORMAT_ERROR)
 

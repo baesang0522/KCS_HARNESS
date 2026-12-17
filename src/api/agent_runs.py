@@ -34,8 +34,7 @@ async def advance(conversation_id: UUID, run_id: UUID, payload: Advance, request
                   error=error,
                   started=started)
         raise
-    log_event("agent.advance.failed" if result["status"] == "FAILED" else "agent.advance.completed",
-              level={"UNKNOWN": "WARNING", "FAILED": "ERROR"}.get(result["status"], "INFO"),
+    log_event("agent.advance.completed",
               **ids, origin_request_id=result.get("origin_request_id"), status=result["status"],
               prepare=lambda: dict(group_count=len((result.get("observation") or {}).get("groups") or []),
                                    step_id=(result.get("step") or {}).get("step_id")),
