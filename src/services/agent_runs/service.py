@@ -413,17 +413,21 @@ async def advance(*, conversation, conversation_id, run_id, payload, runtime, op
                                      row_filter=row_scope_comparison_key(payload.workspace.row_filter))
         key = fingerprint(repeat_action)
         supplier_followup = (completed_operation and completed_operation.source.operation.kind == "match_suppliers"
-                             and action["type"] == "configure_operation" and parsed.operation.kind == "match_suppliers")
-        if key in run.seen and not supplier_followup:
+                             and action["type"] == "configure_operation" and parsed.operation.kind == "match_suppliers"
+                             and same_supplier_match(completed_operation, parsed.operation, payload.workspace))
+        repeated = key in run.seen
+        if repeated and not supplier_followup:
             run.status, run.answer = "PAUSED", "같은 행동이 반복되어 멈췄습니다. 결과를 확인하고 다음 조건을 알려주세요."
             return public(run)
         run.seen.add(key)
         run.status = "WAITING_EXCEL" if action["type"] in {"agent_read", "change_scope"} else "WAITING_USER"
         run.answer = answer
         run.step = {"step_id": str(uuid4()), "action": action, "job": None}
-        if supplier_followup and same_supplier_match(completed_operation, parsed.operation, payload.workspace):
+        if supplier_followup:
             # Excel resolves omitted outputs and checks edits through the model response.
             run.step["supplier_candidate"] = run.history[-1]["job_id"]
+            if repeated:
+                run.step["supplier_repeat"] = True
     except asyncio.CancelledError:
         run.status, run.answer = "CANCELLED", "조사 실행을 중지했습니다. 이미 시작한 쓰기는 결과 확인이 필요합니다."
         raise

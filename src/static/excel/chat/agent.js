@@ -78,7 +78,7 @@
                 catch (error) { notice.textContent = "화면의 자동 진행은 멈췄지만 서버 상태는 확인하지 못했습니다. " + error.message; }
             }
         }
-        async function drive(action, request, receipt) {
+        async function drive(action, request, receipt, outcome) {
             attached = true;
             var verify = null;
             var id = action.run_id;
@@ -91,7 +91,7 @@
                     if (options.beforeRead) await options.beforeRead();
                     chat.checkRequest(request);
                     if (!pendingSend) {
-                        pendingSend = {run_id: id, origin: origin, verify: verify, body: {request_id: api.newRequestId(),
+                        pendingSend = {run_id: id, origin: origin, verify: verify, outcome: outcome, body: {request_id: api.newRequestId(),
                             workspace: await options.getWorkspace().context(), receipt: receipt || null}};
                     }
                     chat.checkRequest(request);
@@ -99,14 +99,25 @@
                     notice.textContent = "조사 · 현재 범위와 다음 행동 확인 중…";
                     var state = await post(path(id) + "/advance", pendingSend.body, request.controller.signal);
                     chat.checkRequest(request);
-                    if (await stopWatching() && receipt && state.step && state.step.supplier_candidate &&
-                            state.step.supplier_candidate === state.observation.job_id && sameSupplierOutput(state)) {
-                        chat.checkRequest(request);
-                        pendingSend.body = {request_id: api.newRequestId(), workspace: state.workspace,
-                            receipt: {step_id: state.step.step_id, status: "SUCCEEDED",
-                                unchanged_supplier_job_id: state.step.supplier_candidate}};
-                        continue;
+                    var unchanged = await stopWatching();
+                    var candidate = state.step && state.step.supplier_candidate;
+                    if (candidate && pendingSend.outcome && candidate === pendingSend.outcome.job_id &&
+                            candidate === state.observation.job_id) {
+                        var sameOutput = sameSupplierOutput(state);
+                        if (!sameOutput && state.step.supplier_repeat) {
+                            current = state;
+                            pendingSend = null;
+                            await pause("같은 행동이 반복되어 멈췄습니다. 결과를 확인하고 다음 조건을 알려주세요.");
+                            return {answer: current.answer, ui_action: null};
+                        }
+                        if (sameOutput && (unchanged || await window.sameSupplierData(pendingSend.outcome, state.observation))) {
+                            chat.checkRequest(request);
+                            pendingSend.body = {request_id: api.newRequestId(), workspace: state.workspace,
+                                receipt: {step_id: state.step.step_id, status: "SUCCEEDED", unchanged_supplier_job_id: candidate}};
+                            continue;
+                        }
                     }
+                    outcome = null;
                     verify = pendingSend.verify || verify;
                     pendingSend = null;
                     current = state;
@@ -156,12 +167,12 @@
             await stopWatching();
             var operation = current.step.action.operation;
             if (operation && operation.kind === "match_suppliers") {
-                supplierWatch = await window.watchSupplierSheet(current.workspace.worksheet_id);
+                supplierWatch = await window.watchSupplierSheet(current.workspace);
             }
         }
         function complete(outcome, text) {
             if (!attached || !current || !current.step || !current.step.job || current.step.job.job_id !== outcome.job_id) return;
-            pending = {run_id: current.run_id, receipt: {step_id: current.step.step_id, status: outcome.status, message: text}};
+            pending = {run_id: current.run_id, outcome: outcome, receipt: {step_id: current.step.step_id, status: outcome.status, message: text}};
         }
         function flush() {
             if (!pending || chat.isBusy()) return;
@@ -171,7 +182,7 @@
                 if (!attached || chat.isBusy() || !current || current.run_id !== saved.run_id) { if (attached) pending = saved; return; }
                 var request = chat.beginRequest(); chat.setBusy(true);
                 try {
-                    var reply = await drive({run_id: saved.run_id}, request, saved.receipt);
+                    var reply = await drive({run_id: saved.run_id}, request, saved.receipt, saved.outcome);
                     chat.checkRequest(request);
                     // The task controller already displayed this failure before sending its receipt.
                     var reportedFailure = saved.receipt.status !== "SUCCEEDED" && ["FAILED", "UNKNOWN"].includes(current.status) &&

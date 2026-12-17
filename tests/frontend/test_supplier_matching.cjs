@@ -12,7 +12,7 @@ async function setup(values=['MATCH','LOW','MATCH','BORDER','']){
   if(url==='/operation-jobs')return job={source:body,supplier_references:[{group:'앞',company_name:'FIRST'},{group:'뒤',company_name:'LAST'}]};
   if(url.includes('/preview')){
    if(h.cancelOnPreview){controller.cancelPending();throw new DOMException('중지','AbortError');}
-   return {headers:['거래처 그룹','유사도 점수'],changed_count:body.rows.length,rows:body.rows.map(r=>({...r,values:r.values[0]==='ROUND'?[(job.source.operation.similarity_threshold ?? 90)<=84.6153852?'뒤':'','84.615385']:r.values[0]==='LOW'?(['sequence','auto'].includes(job.source.operation.similarity_method)?['시퀀스 그룹','94.252874']:[(job.source.operation.similarity_threshold ?? 90)<=89?'뒤':'','89']):!r.values[0].trim()?['','']:['뒤',r.values[0]==='BORDER'?'90':'100']}))};
+   return {headers:['거래처 그룹','유사도 점수'],changed_count:body.rows.length,rows:body.rows.map(r=>({...r,values:r.values[0]==='123'?['','0']:r.values[0]==='ROUND'?[(job.source.operation.similarity_threshold ?? 90)<=84.6153852?'뒤':'','84.615385']:r.values[0]==='LOW'?(['sequence','auto'].includes(job.source.operation.similarity_method)?['시퀀스 그룹','94.252874']:[(job.source.operation.similarity_threshold ?? 90)<=89?'뒤':'','89']):!r.values[0].trim()?['','']:['뒤',r.values[0]==='BORDER'?'90':'100']}))};
   }
   return job;
  }};
@@ -156,18 +156,32 @@ test('existing output uses server decision before score rounding at decimal thre
  assert.deepEqual(f.sheet.cells[1].slice(2,4),['뒤','84.615385']);
 });
 
-test('automatic supplier follow-up checks actual output and sheet edits before preparing another job',async()=>{
- for(const scenario of ['omitted','group','pair','no rows','no change','no change edit','other group','other score','new','edit','disabled']){
+for(const scenario of ['omitted','group','pair','no rows','no change','no change edit','other group','other score','new','edit','disabled','no change outside','no change legacy','no change disabled','no change disabled edit','no change format',
+ 'no rows filter format','own write','existing write','no rows repeated output']){
+ test('automatic supplier follow-up checks actual output and sheet edits: '+scenario,async()=>{
   const f=await setup([scenario.startsWith('no change')?'':'MATCH']),{h,host,sheet,controller,requests}=f;
+  if(scenario.endsWith('format')){
+   sheet.cells[1][1]=123;
+   const range=sheet.getRangeByIndexes;
+   sheet.getRangeByIndexes=(...args)=>{
+    const cell=range(...args);
+    if(args[0]!==1||args[1]!==1)return cell;
+    return new Proxy(cell,{get(target,key){
+     return key==='text'&&sheet.formats[1]?.[1]==='00000'?[['00123']]:target[key];
+    }});
+   };
+  }
   const existing={mode:'existing',column_id:f.work.columns[1].column_id};
-  if(scenario.startsWith('no change'))sheet.cells[1][2]='';
+  if(scenario.startsWith('no change')||scenario==='existing write'||scenario.endsWith('format'))sheet.cells[1][2]='';
+  if(scenario==='no rows filter format')await controller.changeScope({mode:'replace',condition:{column_id:f.work.columns[0].column_id,operator:'equals',value:'00123'}});
   const noChange=scenario.startsWith('no ');
   const operation={kind:'match_suppliers',column_ids:[f.work.columns[0].column_id],similarity_threshold:80};
-  if(noChange)operation.output=existing;
+  if(noChange||scenario==='existing write')operation.output=existing;
   const events={},context=host.context;
-  context.runtime={load(){},enableEvents:scenario!=='disabled'};
+  context.runtime={load(){},enableEvents:!scenario.includes('disabled')};
   host.Excel.run=(...args)=>args.at(-1)(context);
-  for(const key of ['onChanged','onCalculated','onRowSorted','onColumnSorted']){
+  for(const key of ['onChanged','onCalculated','onRowSorted','onColumnSorted','onFormatChanged']){
+   if(scenario.endsWith('legacy')&&key.endsWith('Sorted'))continue;
    sheet[key]={add(fn){events[key]=fn;return {context,remove(){delete events[key];}};}};
   }
   h.load('chat/agent_sheet.js');h.load('chat/agent.js');
@@ -177,7 +191,8 @@ test('automatic supplier follow-up checks actual output and sheet edits before p
   h.window.setTimeout=fn=>{scheduled=fn;};
   const answers=[];
   const api={newRequestId:()=> 'request',requestJson:async(url,options)=>{
-   const {workspace,receipt}=JSON.parse(options.body);
+   const {workspace,receipt,message}=JSON.parse(options.body);
+   if(url.endsWith('/pause'))return {...state,status:'PAUSED',answer:message};
    if(url.endsWith('/bind')){state.step.job={job_id:'job'};return state;}
    if(receipt?.unchanged_supplier_job_id){
     confirmed++;return {...state,status:'COMPLETED',answer:'',step:null};
@@ -188,12 +203,19 @@ test('automatic supplier follow-up checks actual output and sheet edits before p
     const source=requests.find(r=>r.url==='/operation-jobs').body;
     const result=requests.find(r=>r.body.status==='APPLIED')?.body;
     const [group,score]=result?.result_column_ids||[];
-    if(scenario.endsWith('edit')){sheet.cells[1][1]='OTHER';events.onChanged({triggerSource:'Unknown'});}
+    if(scenario.endsWith('edit')){sheet.cells[1][1]='OTHER';events.onChanged?.({triggerSource:'Unknown',address:'B2'});}
+    if(scenario.endsWith('outside'))events.onChanged({address:'Z99'});
+    if(scenario.endsWith('write')){events.onChanged({address:'C2:D2'});events.onFormatChanged?.({address:'C2:D2'});events.onCalculated();}
+    if(scenario.endsWith('format')){
+     sheet.getRange('B2').numberFormat=[['00000']];
+     events.onFormatChanged?.({address:'B2'});
+    }
     if(['group','pair','other score'].includes(scenario))next.output={mode:'existing',column_id:group};
     if(scenario==='pair')next.output.score_column_id=score;
     if(scenario==='other score')next.output.score_column_id=existing.column_id;
     if(scenario==='other group')next.output=existing;
     if(scenario==='new')next.output={mode:'new'};
+    if(scenario==='no rows repeated output'){next.output={mode:'new'};step.supplier_repeat=true;}
     step.step_id='next';step.supplier_candidate='job';
     step.observation={status:noChange?'NO_CHANGE':'APPLIED',job_id:'job',source,result};
    }
@@ -212,17 +234,19 @@ test('automatic supplier follow-up checks actual output and sheet edits before p
   const counts=()=>[requests.filter(r=>r.url==='/operation-jobs').length,reads,requests.filter(r=>r.url.includes('/preview')).length];
   const before=counts();
   h.agent.flush();await scheduled();
-  const duplicate=['omitted','group','pair','no rows','no change'].includes(scenario);
+  const duplicate=['omitted','group','pair','no rows','no change','no change outside','no change legacy','no change disabled','disabled','own write','existing write'].includes(scenario);
   assert.equal(confirmed,Number(duplicate),scenario+answers);
-  if(duplicate){
+  if(scenario==='no rows repeated output'){
+   assert.deepEqual(counts(),before);assert.match(answers[0],/같은 행동이 반복/);
+  }else if(duplicate){
    assert.deepEqual(counts(),before);assert.deepEqual(answers,[]);assert.deepEqual(events,{});
    assert.equal(f.completed.length,1);
   }else{
    assert.equal(counts()[0],before[0]+1,scenario);
-   if(scenario==='no change edit'){
-    assert.equal(requests.filter(r=>r.url.includes('/preview')).at(-1).body.rows[0].values[0],'OTHER');
+   if(scenario.endsWith('format')||scenario.startsWith('no change')&&scenario.endsWith('edit')){
+    assert.equal(requests.filter(r=>r.url.includes('/preview')).at(-1).body.rows[0].values[0],scenario.endsWith('format')?'00123':'OTHER');
     assert.equal(requests.at(-1).body.status,'PREVIEW_READY');
    }
   }
- }
-});
+ });
+}

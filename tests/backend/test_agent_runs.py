@@ -148,6 +148,23 @@ class AgentTests(unittest.TestCase):
                 self.assertEqual(set(self.app.state.operation_jobs), before)
                 self.assertEqual(self.client.post(self.base+'/advance', json=self.last_payload).json(), done)
 
+    @patch('api.operation_jobs.references', return_value=[dict(company_name='AA', group='A')])
+    def test_supplier_alternating_thresholds_stop_at_first_repeat(self, _references):
+        self.start('거래처를 매칭해줘')
+        receipt = None
+        for threshold in [80, 90] * 5 + [80]:
+            state = self.advance('match_suppliers', dict(column_id='name', threshold=threshold), receipt)
+            if state['status'] != 'WAITING_USER':
+                break
+            jid = self.create_job(state)
+            response = self.client.post(f'/operation-jobs/{jid}/status', params={'conversation_id': self.cid},
+                                        json={'status': 'NO_CHANGE'})
+            self.assertEqual(response.status_code, 200, response.text)
+            receipt = self.receipt(state)
+        self.assertEqual(len(self.app.state.operation_jobs), 2)
+        self.assertEqual(state['status'], 'PAUSED')
+        self.assertIn('같은 행동이 반복되어', state['answer'])
+
     def test_supplier_followups_use_latest_inputs(self):
         refs = [dict(company_name='AA', group='A')]
         args = dict(column_id='name', threshold=80)

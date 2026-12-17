@@ -1,7 +1,7 @@
 "use strict";
 (function () {
     // A workspace sample cannot establish that unsampled supplier rows stayed unchanged.
-    window.watchSupplierSheet = async function (worksheetId) {
+    window.watchSupplierSheet = async function (workspace) {
         var events = [], changed = false;
         function invalidate() { changed = true; }
         async function finish() {
@@ -17,13 +17,20 @@
         }
         try {
             await Excel.run(async function (context) {
-                var sheet = context.workbook.worksheets.getItem(worksheetId);
+                var sheet = context.workbook.worksheets.getItem(workspace.worksheet_id);
                 context.runtime.load("enableEvents");
                 await context.sync();
                 if (!context.runtime.enableEvents) return;
+                function edited(event) {
+                    var cell = /^\$?[A-Z]+\$?(\d+)$/.exec(event.address);
+                    if (cell && (!event.changeType || event.changeType === "RangeEdited") &&
+                            (+cell[1] <= workspace.row_start || +cell[1] > workspace.row_start + workspace.row_count)) return;
+                    invalidate();
+                }
                 events.push(sheet.onChanged.add(function (event) {
-                    if (event.triggerSource !== "ThisLocalAddin") invalidate();
+                    if (event.triggerSource !== "ThisLocalAddin") edited(event);
                 }));
+                events.push(sheet.onFormatChanged.add(edited));
                 events.push(sheet.onCalculated.add(invalidate));
                 events.push(sheet.onRowSorted.add(invalidate));
                 events.push(sheet.onColumnSorted.add(invalidate));
@@ -31,6 +38,43 @@
             });
         } catch (_) { changed = true; }
         return finish;
+    };
+
+    // Missing events, recalculation and unattributed writes require checking the displayed values.
+    window.sameSupplierData = async function (outcome, observation) {
+        var snapshot = outcome.supplierSnapshot, writes = outcome.supplierWrites;
+        var table = window.workspaceTable, sheet = window.operationsSheet;
+        var filterIds = sheet.filterColumns(snapshot.row_filter);
+        var accepts = sheet.compileFilter(snapshot.row_filter), condition = sheet.compileFilter(snapshot.condition);
+        var outputs = writes ? observation.result.result_column_ids :
+            snapshot.output_column_ids || (snapshot.output_column_id ? [snapshot.output_column_id] : []);
+        var input = String(snapshot.columns[0].column_id);
+        var ids = Array.from(new Set([input].concat(filterIds, outputs)));
+        return Excel.run(async function (context) {
+            var info = await table.layout(context, snapshot.workspace), columns = table.selectedColumns(info, ids);
+            var index = 0, written = 0, target = snapshot.target;
+            for (var offset = 0; offset < target.row_count; offset += table.batchSize) {
+                var part = await table.chunk(context, info, target.row_start + offset,
+                    Math.min(table.batchSize, target.row_count - offset), columns);
+                for (var row of part) {
+                    var previous = snapshot.rows[index];
+                    function value(id) { return row.values[ids.indexOf(id)]; }
+                    if (!previous || previous.excel_row !== row.excel_row) {
+                        if (accepts(value, row.identity) && condition(value, row.identity)) return false;
+                        continue;
+                    }
+                    if (previous.identity !== row.identity || previous.values[0] !== value(input)) return false;
+                    var saved = writes && writes.rows[written] === previous ? writes.values[written++] : null;
+                    var expected = saved || previous.destinations || [previous.destination];
+                    if (outputs.some(function (id, i) { return value(id) !== expected[i]; })) return false;
+                    var scope = snapshot.scope_rows[index++];
+                    if (filterIds.some(function (id, i) {
+                        return !outputs.includes(id) && value(id) !== scope.filter_values[i];
+                    })) return false;
+                }
+            }
+            return index === snapshot.rows.length && (await table.layout(context, snapshot.workspace)).stamp === info.stamp;
+        });
     };
 
     window.readAgentData = async function (getInput, expected, spec, progress, check) {
