@@ -225,17 +225,36 @@ test('page bootstrap wires chat and formula callbacks before initialization', as
     assert.equal(stub.referenceTarget().workspace_id,'work');
     assert.equal(h.document.getElementById('conversation').textContent,'이전 대화');
     assert.match(h.document.getElementById('notice').textContent,/새 대화 연결 실패/);
-    h.window.apiClient.requestJson=async url=>url==='/conversations'?{conversation_id:'new-conversation'}:
+    assert.equal(home.disabled,false);
+    assert.equal(workspaceOptions.getConversationId(),'conversation');
+    h.window.apiClient.requestJson=async url=>url==='/conversations'?{conversation_id:'new-'+(++newCalls)}:
         url.startsWith('/write-recovery')?[]:url.endsWith('/agent-runs')?{run:null}:
         url.endsWith('/documents')?{documents:[]}:{revision:0,goal:'',conditions:[],document_notes:{},columns:[]};
-    await home.emit('click');
-    assert.equal(workspaceOptions.getConversationId(),'new-conversation');
+    await Promise.all([home.emit('click'),home.emit('click')]);
+    assert.equal(workspaceOptions.getConversationId(),'new-2');
     assert.equal(stub.referenceTarget(),null);assert.equal(resets,oldResets+2);
-    assert.equal(opened,oldOpened+1);assert.equal(home.disabled,false);
+    assert.equal(opened,oldOpened);assert.equal(home.disabled,false);
     assert.equal(h.document.getElementById('conversation').textContent,'');
     assert.equal(h.document.getElementById('message').value,'');
     assert.equal(button.textContent,'작업 준비');
+    assert.equal(h.document.getElementById('welcome-content').hidden,false);
+    assert.equal(h.document.getElementById('conversation').hidden,true);
+    await home.emit('click');
+    assert.equal(newCalls,3);assert.equal(opened,oldOpened);
 
+    stub.referenceTarget=()=>({workspace_id:'work',task_type:'investigation'});
+    await workspaceOptions.onWorkspaceReady(stub.referenceTarget());
+    assert.equal(button.textContent,'열 추가');
+    await button.emit('click');
+    assert.equal(imports,3);
+    for(const command of ['새 조사','새 조사 시작']) {
+        const before=newCalls, previous=opened;
+        h.document.getElementById('message').value=command;
+        await h.document.getElementById('composer').emit('submit');
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(newCalls,before+1);
+        assert.equal(opened,previous+1);
+    }
 });
 
 test('all application scripts load in HTML order and the real controllers initialize', async () => {
@@ -256,6 +275,24 @@ test('all application scripts load in HTML order and the real controllers initia
     assert.ok(requests.slice(1).every(r => r.options.headers.get('X-Session-ID') === 'test-pane'));
     assert.equal(h.document.querySelector('.send').disabled, false);
     assert.equal(h.document.getElementById('notice').textContent, '');
+    await h.document.getElementById('open-workspace').emit('click');
+    assert.equal(h.document.getElementById('work-panel').hidden, false);
+    const home = h.document.getElementById('new-task');
+    const input = h.document.getElementById('message');
+    const before = requests.length;
+    for (const target of [home, home.querySelector('svg')]) {
+        let prevented = false;
+        await home.emit('contextmenu', {target, preventDefault() { prevented = true; }});
+        assert.equal(prevented, true);
+    }
+    await input.emit('contextmenu', {preventDefault: () => assert.fail('input menu blocked')});
+    assert.equal(requests.length, before);
+    assert.equal(h.document.getElementById('work-panel').hidden, false);
+    await home.emit('click');
+    assert.equal(h.document.getElementById('work-panel').hidden, true);
+    assert.equal(h.document.getElementById('welcome-content').hidden, false);
+    assert.equal(requests[before].url, '/conversations');
+    assert.ok(requests.slice(before).every(r => r.options.headers.get('X-Session-ID') === 'test-pane'));
     await h.document.getElementById('open-workspace').emit('click');
     assert.equal(h.document.getElementById('work-panel').hidden, false);
     h.document.getElementById('message').value = '정제 도움';

@@ -49,23 +49,25 @@
         messages.say(text);
         if (recovery && outcome) recovery.refresh();
     }
-    async function newTask() {
+    async function newTask(openWorkspace) {
         if (chat.isBusy()) return;
         chat.setBusy(true);
         try {
             if (agent) await agent.pause();
             await chat.newConversation();
-            await workspace.open();
+            if (openWorkspace) await workspace.open();
         } finally { chat.setBusy(false); }
     }
-    document.getElementById('new-task').addEventListener('click', async function () {
-        try { await newTask(); }
+    var home = document.getElementById('new-task');
+    home.addEventListener('contextmenu', function (event) { event.preventDefault(); });
+    home.addEventListener('click', async function () {
+        try { await newTask(false); }
         catch (error) { document.getElementById('notice').textContent = error.message; }
     });
     async function localCommand(text) {
         if (await messages.command(text, !!formula.pendingQuestion())) return true;
         if (/^(새 조사|새 조사 시작)[.!]?$/.test(text)) {
-            await newTask(); return true;
+            await newTask(true); return true;
         }
         if (/^(PDF\s*)?수정 내용 반영[.!]?$/i.test(text)) {
             messages.reset(); workspace.cancelPending(); formula.dismiss();
