@@ -157,9 +157,10 @@ test('existing output uses server decision before score rounding at decimal thre
 });
 
 for(const scenario of ['omitted','group','pair','no rows','no change','no change edit','other group','other score','new','edit','disabled','no change outside','no change legacy','no change disabled','no change disabled edit','no change format',
- 'no rows filter format','own write','existing write','no rows repeated output']){
+ 'no change outside column','result style','result value','result edit','no rows filter edit','no rows filter format','own write','existing write','no rows repeated output']){
  test('automatic supplier follow-up checks actual output and sheet edits: '+scenario,async()=>{
-  const f=await setup([scenario.startsWith('no change')?'':'MATCH']),{h,host,sheet,controller,requests}=f;
+  const size=['no change outside column','result style','result value','no change legacy','no change disabled'].includes(scenario)?1001:1;
+  const f=await setup(Array(size).fill(scenario.startsWith('no change')?'':'MATCH')),{h,host,sheet,controller,requests}=f;
   if(scenario.endsWith('format')){
    sheet.cells[1][1]=123;
    const range=sheet.getRangeByIndexes;
@@ -173,6 +174,7 @@ for(const scenario of ['omitted','group','pair','no rows','no change','no change
   }
   const existing={mode:'existing',column_id:f.work.columns[1].column_id};
   if(scenario.startsWith('no change')||scenario==='existing write'||scenario.endsWith('format'))sheet.cells[1][2]='';
+  if(scenario==='no rows filter edit')await controller.changeScope({mode:'replace',condition:{column_id:existing.column_id,operator:'blank',value:''}});
   if(scenario==='no rows filter format')await controller.changeScope({mode:'replace',condition:{column_id:f.work.columns[0].column_id,operator:'equals',value:'00123'}});
   const noChange=scenario.startsWith('no ');
   const operation={kind:'match_suppliers',column_ids:[f.work.columns[0].column_id],similarity_threshold:80};
@@ -186,6 +188,11 @@ for(const scenario of ['omitted','group','pair','no rows','no change','no change
   }
   h.load('chat/agent_sheet.js');h.load('chat/agent.js');
   let reads=0,confirmed=0,scheduled,state;
+  const chunks=[],table=h.window.workspaceTable,chunk=table.chunk;
+  table.chunk=(...args)=>{
+   chunks.push([args[3],...Array.from(args[4],c=>c.column_index)]);
+   return chunk(...args);
+  };
   const read=h.window.operationsSheet.read;
   h.window.operationsSheet.read=(...args)=>{if(!args[6])reads++;return read(...args);};
   h.window.setTimeout=fn=>{scheduled=fn;};
@@ -200,10 +207,15 @@ for(const scenario of ['omitted','group','pair','no rows','no change','no change
    const next={...operation};
    const step={step_id:'first',action:{type:'configure_operation',operation:next}};
    if(receipt){
+    chunks.length=0; // Exclude the workspace sample sent with the receipt.
     const source=requests.find(r=>r.url==='/operation-jobs').body;
     const result=requests.find(r=>r.body.status==='APPLIED')?.body;
     const [group,score]=result?.result_column_ids||[];
-    if(scenario.endsWith('edit')){sheet.cells[1][1]='OTHER';events.onChanged?.({triggerSource:'Unknown',address:'B2'});}
+    if(scenario==='result edit'||scenario==='no rows filter edit'){sheet.cells[1][2]='';events.onChanged({address:'C2'});}
+    else if(scenario.endsWith('edit')){sheet.cells[1][1]='OTHER';events.onChanged?.({triggerSource:'Unknown',address:'B2'});}
+    if(scenario==='no change outside column')events.onChanged({address:'Z2',changeType:'RangeEdited'});
+    if(scenario==='result style')events.onFormatChanged({address:'C2:D1002'});
+    if(scenario==='result value')events.onChanged({address:'C2:D1002'});
     if(scenario.endsWith('outside'))events.onChanged({address:'Z99'});
     if(scenario.endsWith('write')){events.onChanged({address:'C2:D2'});events.onFormatChanged?.({address:'C2:D2'});events.onCalculated();}
     if(scenario.endsWith('format')){
@@ -234,15 +246,24 @@ for(const scenario of ['omitted','group','pair','no rows','no change','no change
   const counts=()=>[requests.filter(r=>r.url==='/operation-jobs').length,reads,requests.filter(r=>r.url.includes('/preview')).length];
   const before=counts();
   h.agent.flush();await scheduled();
-  const duplicate=['omitted','group','pair','no rows','no change','no change outside','no change legacy','no change disabled','disabled','own write','existing write'].includes(scenario);
+  const duplicate=['omitted','group','pair','no rows','no change','no change outside','no change legacy','no change disabled','disabled','own write','existing write','no change outside column','result style','result value'].includes(scenario);
   assert.equal(confirmed,Number(duplicate),scenario+answers);
   if(scenario==='no rows repeated output'){
    assert.deepEqual(counts(),before);assert.match(answers[0],/같은 행동이 반복/);
   }else if(duplicate){
    assert.deepEqual(counts(),before);assert.deepEqual(answers,[]);assert.deepEqual(events,{});
    assert.equal(f.completed.length,1);
+   if(['no change legacy','no change disabled','disabled','own write','existing write'].includes(scenario)){
+    assert.deepEqual(chunks.map(c=>c[0]),size===1?[1]:[1000,1]);
+   }else if(scenario==='result value'){
+    assert.deepEqual(chunks,[[1000,2,3],[1,2,3]]);
+   }else assert.deepEqual(chunks,[]);
   }else{
    assert.equal(counts()[0],before[0]+1,scenario);
+   if(scenario==='no rows filter edit'){
+    assert.equal(requests.filter(r=>r.url.includes('/preview')).at(-1).body.rows[0].values[0],'MATCH');
+    assert.equal(requests.at(-1).body.status,'PREVIEW_READY');
+   }
    if(scenario.endsWith('format')||scenario.startsWith('no change')&&scenario.endsWith('edit')){
     assert.equal(requests.filter(r=>r.url.includes('/preview')).at(-1).body.rows[0].values[0],scenario.endsWith('format')?'00123':'OTHER');
     assert.equal(requests.at(-1).body.status,'PREVIEW_READY');

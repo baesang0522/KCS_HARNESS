@@ -99,7 +99,7 @@
                     notice.textContent = "조사 · 현재 범위와 다음 행동 확인 중…";
                     var state = await post(path(id) + "/advance", pendingSend.body, request.controller.signal);
                     chat.checkRequest(request);
-                    var unchanged = await stopWatching();
+                    var edits = await stopWatching();
                     var candidate = state.step && state.step.supplier_candidate;
                     if (candidate && pendingSend.outcome && candidate === pendingSend.outcome.job_id &&
                             candidate === state.observation.job_id) {
@@ -110,7 +110,7 @@
                             await pause("같은 행동이 반복되어 멈췄습니다. 결과를 확인하고 다음 조건을 알려주세요.");
                             return {answer: current.answer, ui_action: null};
                         }
-                        if (sameOutput && (unchanged || await window.sameSupplierData(pendingSend.outcome, state.observation))) {
+                        if (sameOutput && await window.sameSupplierData(pendingSend.outcome, state.observation, edits)) {
                             chat.checkRequest(request);
                             pendingSend.body = {request_id: api.newRequestId(), workspace: state.workspace,
                                 receipt: {step_id: state.step.step_id, status: "SUCCEEDED", unchanged_supplier_job_id: candidate}};
