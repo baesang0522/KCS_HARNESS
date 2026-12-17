@@ -7,6 +7,8 @@ from uuid import uuid4
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from session_fixture import session_headers
+from api.chat import router as chat
+from langchain_core.messages import AIMessage
 from api.operation_jobs import router as operations
 from api.formula_jobs import router as formulas
 from api.write_recovery import router as recovery
@@ -53,6 +55,30 @@ class JobLoggingTests(unittest.TestCase):
 
     def apply(self): self.post(self.base+'/apply',dict(mode='new',anchor='in',name='결과'))
 
+    def test_chat_tool_preview_and_applied_share_origin(self):
+        self.app.include_router(chat)
+        reply = AIMessage(content='', tool_calls=[dict(name='preprocess', id='call-1',
+            args=dict(column_id='in', rules=[dict(operation='trim')]))])
+        self.app.state.runtime = SimpleNamespace(tools_prompt='test', model=SimpleNamespace(
+            bind_tools=lambda *a, **k: SimpleNamespace(ainvoke=AsyncMock(return_value=reply))))
+        workspace = {k:v for k,v in self.source.items() if k in (
+            'worksheet_id','table_id','task_type','workspace_id','row_start','row_count')}
+        workspace.update(sheet_name='Sheet', columns=[dict(column_id='in',header='이름',role='reference')],
+                         target_column_ids=['in'])
+        result = self.post('/chat', dict(conversation_id=self.cid, request_id=self.origin,
+                           message='PRIVATE REQUEST', workspace=workspace))
+        self.source['operation'] = result['ui_action']['operation']
+        self.prepare()
+        self.apply()
+        self.post(self.base+'/status', dict(status='APPLIED', result_column_ids=['out']))
+        events = [json.loads(c.args[0]) for c in self.output.call_args_list]
+        self.assertEqual(events[0]['event'], 'chat.received')
+        self.assertEqual(events[-1]['status'], 'APPLIED')
+        self.assertEqual([e['tool_name'] for e in events if e['event']=='tool.completed'], ['preprocess'])
+        self.assertTrue(all(e.get('request_id', e.get('origin_request_id')) == self.origin
+                            and e['conversation_id'] == self.cid for e in events))
+        self.assertNotIn('PRIVATE', str(events))
+
     def test_batches_and_actual_completion_share_origin_without_logging_cells(self):
         self.prepare();self.apply()
         self.assertFalse(any(e.get('status') == 'APPLIED' for e in self.events()))
@@ -61,11 +87,32 @@ class JobLoggingTests(unittest.TestCase):
         events = self.events()
         self.assertTrue(all(e['origin_request_id'] == self.origin and e['job_id'] == self.jid and e['conversation_id'] == self.cid for e in events))
         previews = [e for e in events if e['event'] == 'operation.preview.completed']
-        self.assertEqual([e['batch_row_count'] for e in previews],[1,1])
-        self.assertEqual([e['changed_count'] for e in previews],[1,1])
+        preview, = previews
+        self.assertEqual((preview['batch_count'], preview['result_row_count'], preview['changed_count']), (2,2,2))
         self.assertEqual(events[-1]['status'],'APPLIED');self.assertTrue(events[-1]['replayed'])
         self.assertNotIn('PRIVATE CELL',str(self.output.call_args_list))
         self.assertTrue(all(e['elapsed_ms'] >= 0 for e in events if 'elapsed_ms' in e))
+
+    def test_preview_volume_is_bounded_across_excel_batch_boundary(self):
+        volumes = []
+        for count in (1, 10000, 10001):
+            self.output.reset_mock()
+            jid = str(uuid4())
+            base = '/operation-jobs/' + jid
+            self.post('/operation-jobs', dict(self.source, operation_job_id=jid, row_count=count))
+            for start in range(0, count, 10000):
+                rows = [dict(excel_row=n+2, values=['  PRIVATE CELL  ']) for n in range(start, min(count, start+10000))]
+                self.post(base+'/preview', dict(selected_count=count, rows=rows))
+            self.post(base+'/status', dict(status='PREVIEW_READY'))
+            self.post(base+'/apply', dict(mode='new', anchor='in', name='결과'))
+            self.post(base+'/status', dict(status='APPLIED', result_column_ids=['out']))
+            summary, = [e for e in self.events() if e['event'] == 'operation.preview.completed']
+            self.assertEqual((summary['result_row_count'], summary['changed_count']), (count, count))
+            raw = ''.join(call.args[0] for call in self.output.call_args_list)
+            self.assertNotIn('PRIVATE CELL', raw)
+            volumes.append((self.output.call_count, len(raw.encode())))
+        self.assertEqual(len(set(n for n, size in volumes)), 1)
+        self.assertLess(max(size for n, size in volumes) - min(size for n, size in volumes), 100)
 
     def test_rejected_preview_and_apply_are_logged_without_success_or_state_change(self):
         self.post('/operation-jobs',self.source)
@@ -85,13 +132,18 @@ class JobLoggingTests(unittest.TestCase):
         self.assertEqual(reply.status_code,200,reply.text)
         self.post(self.base+'/status',dict(status='UNKNOWN',error_message='completion response lost'))
         self.assertEqual(self.events()[-1]['status'],'UNKNOWN')
-        self.assertEqual(self.events()[-1]['client_error'],'completion response lost')
+        self.assertEqual(self.events()[-1]['level'],'WARNING')
+        self.assertNotIn('completion response lost', str(self.output.call_args_list))
         self.assertFalse(any(e.get('status') == 'APPLIED' for e in self.events()))
         result=self.post(path+'/check',dict(values=['b'*64],identities=['c'*64],formulas=[False]))
         self.assertEqual(result['status'],'APPLIED');event=self.events()[-1]
         self.assertEqual((event['event'],event['status'],event['method']),('write_recovery.check.completed','APPLIED','comparison'))
         self.assertEqual(event['origin_request_id'],self.origin)
-        self.assertNotIn('b'*64,str(self.output.call_args_list))
+        for forbidden in ('a'*64, 'b'*64, 'c'*64, 'write_checks', 'write_evidence'):
+            self.assertNotIn(forbidden, str(self.output.call_args_list))
+        with patch('services.debug_log.dumps', side_effect=RuntimeError('serialization')):
+            replay=self.post(path+'/check',dict(values=['b'*64],identities=['c'*64],formulas=[False]))
+        self.assertEqual(replay['status'], result['status'])
 
     def test_old_clients_and_broken_stdout_do_not_change_execution(self):
         self.source.pop('origin_request_id')
@@ -114,7 +166,8 @@ class JobLoggingTests(unittest.TestCase):
             if lost:
                 result=self.post(phase+'/unknown',dict(error_message='Excel disconnected'))
                 self.assertEqual(result['status'],'UNKNOWN')
-                self.assertEqual(self.events()[-1]['client_error'],'Excel disconnected')
+                self.assertEqual(self.events()[-1]['level'],'WARNING')
+                self.assertNotIn('Excel disconnected', str(self.output.call_args_list))
                 self.assertFalse(any(e.get('status')=='APPLIED' and e['job_id']==jid for e in self.events()))
                 self.post(phase+'/unknown')
             else:
@@ -137,7 +190,8 @@ class JobLoggingTests(unittest.TestCase):
         self.assertEqual(event['event'],'formula.status.failed')
         self.assertEqual(event['job_id'],jid);self.assertEqual(event['origin_request_id'],self.origin)
         self.assertEqual(event['preview_id'],pid);self.assertEqual(event['status'],'FAILED')
-        self.assertEqual(event['client_error'],'출력 범위에 기존 값이 있습니다')
+        self.assertEqual(event['level'],'ERROR')
+        self.assertNotIn('출력 범위에 기존 값이 있습니다', str(self.output.call_args_list))
 
     def test_cancellation_is_logged_and_still_propagates(self):
         with self.assertRaises(asyncio.CancelledError):

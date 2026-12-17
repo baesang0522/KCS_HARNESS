@@ -1,7 +1,6 @@
 from uuid import UUID
-from time import perf_counter
 from api.sessions import Session
-from services.debug_log import log_event
+from services.debug_log import started_at, diagnostics, log_event
 from fastapi import APIRouter, Request
 from services.agent_runs import service
 from services.agent_runs.schemas import Advance, BindJob, PauseRun
@@ -17,11 +16,14 @@ async def current_run(conversation_id: UUID, session: Session):
 
 
 @router.post("/{run_id}/advance")
+@diagnostics()
 async def advance(conversation_id: UUID, run_id: UUID, payload: Advance, request: Request, session: Session):
     cid = str(conversation_id)
     ids = {"conversation_id": cid, "request_id": str(payload.request_id), "run_id": str(run_id)}
-    started = perf_counter()
-    log_event("agent.advance.received", **ids, payload=payload.model_dump(mode="json"))
+    started = started_at()
+    log_event("agent.advance.received", **ids, prepare=lambda: dict(
+        step_id=payload.receipt.step_id, row_count=len(payload.receipt.rows or []),
+        status=payload.receipt.status) if payload.receipt else {})
     try:
         async with session.conversations.request(cid, str(payload.request_id)):
             async with session.conversations.edit(cid) as conversation:
@@ -29,13 +31,15 @@ async def advance(conversation_id: UUID, run_id: UUID, payload: Advance, request
                     payload=payload, runtime=request.app.state.runtime, operation_jobs=session.operation_jobs, formula_jobs=session.formula_jobs)
     except Exception as error:
         log_event("agent.advance.failed", level="ERROR", **ids,
-                  error_type=type(error).__name__, error_message=str(error),
-                  elapsed_ms=round((perf_counter() - started) * 1000))
+                  error=error,
+                  started=started)
         raise
     log_event("agent.advance.failed" if result["status"] == "FAILED" else "agent.advance.completed",
-              level="ERROR" if result["status"] == "FAILED" else "INFO",
-              **ids, origin_request_id=result.get("origin_request_id"), result=result,
-              elapsed_ms=round((perf_counter() - started) * 1000))
+              level={"UNKNOWN": "WARNING", "FAILED": "ERROR"}.get(result["status"], "INFO"),
+              **ids, origin_request_id=result.get("origin_request_id"), status=result["status"],
+              prepare=lambda: dict(group_count=len((result.get("observation") or {}).get("groups") or []),
+                                   step_id=(result.get("step") or {}).get("step_id")),
+              started=started)
     return result
 
 

@@ -4,7 +4,7 @@ import json
 import re
 from pydantic import ValidationError
 
-from services.debug_log import log_event
+from services.debug_log import diagnostics, log_event, model_input, remember, model_output
 from services.errors import ModelProcessingError, ModelResponseError, RESPONSE_FORMAT_ERROR, processing_error
 from services.formula.schemas import CreateFormulaJobRequest, FormulaPlan, range_bounds
 
@@ -77,6 +77,7 @@ def parse_formula_plan(raw: str) -> FormulaPlan:
         return FormulaPlan.model_validate_json(repaired)
 
 
+@diagnostics("formula.plan.failed")
 async def generate_formula_plan(source, planning_context, runtime) -> FormulaPlan:
     payload = {
         "instruction": source.instruction,
@@ -101,12 +102,16 @@ async def generate_formula_plan(source, planning_context, runtime) -> FormulaPla
             if source.sheet_context else None
         ),
     }
+    remember(ids=dict(conversation_id=source.conversation_id, job_id=source.formula_job_id,
+                      origin_request_id=source.origin_request_id, job_kind="formula"))
     # 재생성도 같은 계획 요청의 시간 한도 안에서만 수행한다.
     async with asyncio.timeout(runtime.settings.llm.timeout_seconds + 10):
         for attempt in range(2):
             try:
                 try:
+                    model_input(payload, stage="planning", attempt=attempt + 1)
                     response = await runtime.respond(runtime.formula_prompt, payload)
+                    model_output(response)
                 except ValueError as error:
                     # 모델 호출 자체의 예외를 응답 검증 실패로 재시도하거나 노출하지 않는다.
                     raise processing_error(error) from error
@@ -118,14 +123,14 @@ async def generate_formula_plan(source, planning_context, runtime) -> FormulaPla
                 validate_reference_sheets(plan, source)
                 return plan
             except (ValueError, ModelResponseError) as error:
+                if attempt == 1:
+                    if isinstance(error, ValidationError):
+                        raise
+                    raise ModelProcessingError(str(error)) from error
                 errors = (error.errors(include_url=False, include_input=False, include_context=False)
                           if isinstance(error, ValidationError) else [{"type": "value_error", "msg": str(error)}])
                 log_event("formula.plan.validation_failed", level="WARNING", conversation_id=str(source.conversation_id),
                           origin_request_id=str(source.origin_request_id) if source.origin_request_id else None,
                           job_id=str(source.formula_job_id), job_kind="formula", attempt=attempt + 1,
-                          validation_errors=errors, will_retry=attempt == 0)
-                if attempt == 1:
-                    if isinstance(error, ValidationError):
-                        raise
-                    raise ModelProcessingError(str(error)) from error
+                          error=error, will_retry=True)
                 payload = {**payload, "validation_errors": errors}

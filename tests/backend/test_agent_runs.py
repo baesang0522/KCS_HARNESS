@@ -335,15 +335,17 @@ class AgentTests(unittest.TestCase):
             self.advance('answer_question', dict(answer='실제 결과 확인 완료'), self.receipt(first, rows=self.rows))
         events = [json.loads(call.args[0]) for call in output.call_args_list]
         received = [item for item in events if item['event'] == 'agent.advance.received'][-1]
-        self.assertEqual(received['payload']['receipt']['rows'], {'count': len(self.rows), 'omitted': True})
-        self.assertEqual(received['payload']['receipt']['step_id'], first['step']['step_id'])
+        self.assertNotIn('payload', received)
+        self.assertEqual(received['row_count'], len(self.rows))
+        self.assertEqual(received['step_id'], first['step']['step_id'])
         tool = next(item for item in events if item['event'] == 'tool.started' and item['tool_name'] == 'answer_question')
         self.assertEqual(tool['conversation_id'], self.cid)
         self.assertEqual(tool['request_id'], received['request_id'])
         self.assertEqual(tool['run_id'], self.rid)
         completed = [item for item in events if item['event'] == 'agent.advance.completed'][-1]
-        self.assertEqual(completed['result']['status'], 'COMPLETED')
-        self.assertEqual(completed['result']['observation']['groups'], {'count': 2, 'omitted': True})
+        self.assertEqual(completed['status'], 'COMPLETED')
+        self.assertNotIn('result', completed)
+        self.assertEqual(completed['group_count'], 2)
         # Logging must not alter the evidence sent to the model or kept for later steps.
         self.assertEqual(self.calls[-1]['agent_run']['observation']['groups'][0]['values'], ['AA'])
         self.assertEqual(self.agent_run.read_results[-1]['result']['groups'][0]['count'], 2)

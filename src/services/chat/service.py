@@ -7,7 +7,7 @@ from services.recommendation.service import resolve_advice_columns
 from repositories.conversation_repository import StoredTurn
 from services.errors import ConflictError, ServiceError, processing_error
 from services.investigation.service import investigation_context
-from services.debug_log import error_details, log_event
+from services.debug_log import diagnostics, log_event, remember
 from services.formula.service import formula_job_context
 from services.execution_history import execution_history_context, same_formula_workspace
 from services.investigation.model_context import history_summary
@@ -42,9 +42,6 @@ def build_task_context(state, formula_jobs: dict, *, operation_jobs: dict,
     if not same_formula_workspace(formula_job, conversation_id, workspace):
         formula_job = None
 
-    for stage in (workspace or {}).get("selection_stages", []):
-        log_event("selection.stage_observed", conversation_id=conversation_id,
-                  workspace_id=workspace["workspace_id"], **stage)
     return {
         "pending_intent": state.pending_intent,
         "task_type": (
@@ -108,6 +105,7 @@ def decision_action(decision, workspace):
     return action, answer
 
 
+@diagnostics()
 async def process_chat(*, runtime, repository, formula_jobs: dict, operation_jobs: dict, conversation_id: str,
                        request_id: str, message: str, workspace=None, advice_requested: bool = False, review_sheets=None,
                        formula_question=None) -> dict:
@@ -131,6 +129,7 @@ async def process_chat(*, runtime, repository, formula_jobs: dict, operation_job
         action, reasoning = None, []
         context = {}
         try:
+            remember(user_request=message)
             direct_advice = advice_requested or DIRECT_ADVICE_REQUEST.fullmatch(message)
             if direct_advice and not workspace:
                 decision = RequestDecision(intent="clarify", answer="먼저 분석할 작업 시트를 준비해 주세요.")
@@ -173,9 +172,7 @@ async def process_chat(*, runtime, repository, formula_jobs: dict, operation_job
         except Exception as error:
             failure = processing_error(error)
             log_event("chat.processing_failed", level="ERROR", conversation_id=conversation_id,
-                      request_id=request_id, stage="decision", error_type=type(error).__name__,
-                      cause_type=type(error.__cause__).__name__ if error.__cause__ else None,
-                      error_message=str(failure), **error_details(error))
+                      request_id=request_id, stage="decision", error=error)
             if isinstance(error, ServiceError):
                 raise
             raise type(failure)(str(failure) + " 이번 요청에서는 셀을 변경하지 않았어.") from error

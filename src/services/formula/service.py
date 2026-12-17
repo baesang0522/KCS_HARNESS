@@ -1,10 +1,9 @@
 import asyncio
-import logging
 from uuid import UUID
 from pydantic import ValidationError
 
 from services.errors import ConflictError, NotFoundError, processing_error
-from services.debug_log import error_details, log_event
+from services.debug_log import diagnostics, log_event, remember
 from services.formula.planner import generate_formula_plan, validate_output_scope
 from services.formula.schemas import (
     CreateFormulaJobRequest, FormulaAction, FormulaApprovalRequest, FormulaPlan,
@@ -125,6 +124,7 @@ async def create_formula_job(payload: CreateFormulaJobRequest, repository, formu
         return public_formula_job(formula_job)
 
 
+@diagnostics()
 async def plan_formula_job(formula_job_id: UUID, formula_jobs: dict, runtime) -> dict:
     formula_job = find_formula_job(formula_jobs, formula_job_id)
     if formula_job.status == "PLANNING":
@@ -138,6 +138,7 @@ async def plan_formula_job(formula_job_id: UUID, formula_jobs: dict, runtime) ->
     formula_job.preview = None
     formula_job.approved_preview_id = None
     try:
+        remember(user_request=formula_job.source.instruction)
         plan = await generate_formula_plan(formula_job.source, formula_job.planning_context, runtime)
         formula_job.preview = FormulaPreview(plan=plan)
         formula_job.approved_preview_id = None
@@ -147,6 +148,7 @@ async def plan_formula_job(formula_job_id: UUID, formula_jobs: dict, runtime) ->
         formula_job.error = "수식 계획 생성이 중단됐습니다. 다시 시도하세요."
         raise
     except ValidationError as error:
+        failure = error
         formula_job.status = "FAILED"
         if any(item["type"] == "json_invalid" for item in error.errors()):
             formula_job.error = "AI의 수식 계획 응답을 JSON으로 읽지 못했습니다. 자동 재생성 후에도 형식 오류가 남아 중단했습니다. 셀은 변경하지 않았습니다. 다시 요청하세요."
@@ -157,12 +159,11 @@ async def plan_formula_job(formula_job_id: UUID, formula_jobs: dict, runtime) ->
     except Exception as error:
         formula_job.status = "FAILED"
         formula_job.error = str(processing_error(error)) + " 이번 계획에서는 셀을 변경하지 않았어."
-        log_event("formula.plan.failed", level="ERROR", job_id=str(formula_job_id),
-                  conversation_id=str(formula_job.source.conversation_id),
-                  origin_request_id=str(formula_job.source.origin_request_id) if formula_job.source.origin_request_id else None,
-                  stage="planning", error_type=type(error).__name__, error_message=formula_job.error, **error_details(error))
+        failure = error
     if formula_job.status == "FAILED":
-        logging.getLogger(__name__).error("수식 계획 실패: formula_job_id=%s error=%s", formula_job_id, formula_job.error)
+        log_event("formula.plan.failed", level="ERROR", job_id=formula_job_id, status=formula_job.status,
+                  conversation_id=formula_job.source.conversation_id,
+                  origin_request_id=formula_job.source.origin_request_id, error=failure)
     return public_formula_job(formula_job)
 
 

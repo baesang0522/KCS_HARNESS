@@ -92,13 +92,16 @@ class FailureLifecycleTests(unittest.IsolatedAsyncioTestCase):
             app.state.runtime = SimpleNamespace(model=SimpleNamespace(bind_tools=lambda *a, **k:model), tools_prompt='test')
             async with httpx.AsyncClient(headers=session_headers(app), transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
                 rid = str(uuid4())
-                with patch('api.chat.log_chat') as log:
+                with patch('builtins.print') as log:
                     response = await client.post('/chat', json=dict(conversation_id=cid, request_id=rid, message='비교'))
                 self.assertEqual(response.status_code, 500 if isinstance(failure, RuntimeError) else 502)
                 self.assertTrue(response.json()['failed'])
                 self.assertNotIn('private', response.text)
-                self.assertEqual([call.args[0] for call in log.call_args_list], ['chat.received', 'chat.failed'])
-                self.assertEqual(log.call_args.kwargs['request_id'], rid)
+                events = [json.loads(call.args[0]) for call in log.call_args_list]
+                self.assertEqual(events[0]['event'], 'chat.received')
+                self.assertEqual([e for e in events if e['level'] == 'ERROR'], [events[-1]])
+                self.assertEqual(events[-1]['request_id'], rid)
+                self.assertNotIn('private', str(events))
                 self.assertEqual(repo._conversations[cid].turns, [])
                 self.assertEqual(repo._conversations[cid].active_requests, {})
                 response = await client.post('/chat', json=dict(conversation_id=cid, request_id=str(uuid4()), message='비교'))
@@ -127,7 +130,9 @@ class FailureLifecycleTests(unittest.IsolatedAsyncioTestCase):
                                                conversation_id=cid, request_id=rid, message='작업')
                 events = [json.loads(call.args[0]) for call in output.call_args_list]
                 failures = [item for item in events if item['event'] in ('model.failed', 'chat.processing_failed')]
-                self.assertEqual(len(failures), 2)
+                self.assertEqual(len(failures), 1)
+                self.assertEqual([e for e in events if e['level'] == 'ERROR'], failures)
+                self.assertEqual(failures[0]['error_location']['function'], 'call_model')
                 for event in failures:
                     self.assertEqual(event['request_id'], rid)
                     self.assertEqual(event['conversation_id'], cid)

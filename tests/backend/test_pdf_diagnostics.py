@@ -55,7 +55,7 @@ class PDFDiagnosticsTests(unittest.TestCase):
         self.assertEqual([item['event'] for item in events], [
             'pdf.upload.received', 'pdf.read.started', 'pdf.read.completed',
             'pdf.extraction.received', 'pdf.extraction.route', 'pdf.extraction.completed'])
-        self.assertEqual(events[2]['table_counts'], [1, 1])
+        self.assertEqual((events[2]['page_count'], events[2]['table_count']), (2, 2))
         self.assertEqual(events[4]['mode'], 'table')
         self.assertEqual(len(result.json()['conditions']), 7)
         self.model.ainvoke.assert_not_called()
@@ -69,7 +69,7 @@ class PDFDiagnosticsTests(unittest.TestCase):
         self.assertIn('모델 응답 대기가 시간 초과', response.json()['detail'])
         events = self.events(output)
         self.assertEqual(events[1]['mode'], 'llm')
-        self.assertEqual(events[1]['pages'][0]['tables'], 0)
+        self.assertEqual(events[1]['table_count'], 0)
         self.assertEqual(events[2]['event'], 'pdf.model.started')
         self.assertEqual(events[-1]['event'], 'pdf.extraction.failed')
         self.assertEqual(events[-1]['cause_type'], 'TimeoutError')
@@ -84,7 +84,9 @@ class PDFDiagnosticsTests(unittest.TestCase):
         self.assertEqual(response.status_code, 502)
         failed = self.events(output)[-1]
         self.assertEqual(failed['cause_type'], 'ConnectionError')
-        self.assertEqual(failed['cause_message'], 'upstream connection refused')
+        self.assertNotIn('upstream connection refused', str(self.events(output)))
+        self.assertEqual([e for e in self.events(output) if e['level']=='ERROR'], [failed])
+        self.assertIn('연결', failed['error_message'])
 
     def test_slow_reply_uses_model_timeout_instead_of_130_second_outer_deadline(self):
         self.ordinary_document()

@@ -160,9 +160,13 @@ class ModelAdviceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_bad_advice_json_retries_then_friendly_message(self):
         model = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content='잘못된 JSON')))
-        with self.assertRaisesRegex(ModelProcessingError, RESPONSE_FORMAT_ERROR):
+        with patch('builtins.print') as output, self.assertRaisesRegex(ModelProcessingError, RESPONSE_FORMAT_ERROR):
             await ask(model, 'test', 'scan', {}, Review)
         self.assertEqual(model.ainvoke.await_count, 2)
+        events = [json.loads(c.args[0]) for c in output.call_args_list]
+        self.assertEqual([(e['level'], e['attempt'], e['will_retry']) for e in events],
+                         [('WARNING', 1, True), ('ERROR', 2, False)])
+        self.assertNotIn('잘못된 JSON', str(events))
 
     async def test_output_token_limit_is_still_distinguishable(self):
         model = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(

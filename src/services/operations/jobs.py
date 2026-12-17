@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import Field, PrivateAttr, model_validator
 
 from services.errors import ConflictError, NotFoundError
 from services.operations.schemas import (
@@ -106,6 +106,7 @@ class JobPreview(StrictModel):
 
 
 class OperationJob(StrictModel):
+    _preview_counts: dict = PrivateAttr(default_factory=dict)
     model_references: list[dict] | None = None
     supplier_references: list[dict] | None = None
     write_evidence: dict | None = None

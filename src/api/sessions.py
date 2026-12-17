@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from repositories.conversation_repository import MemoryConversationRepository
+from services.debug_log import diagnostics
 
 router = APIRouter()
 IDLE_SECONDS = 24 * 60 * 60
@@ -55,7 +56,8 @@ class SessionActivityMiddleware:
 
         session.active_requests += 1
         try:
-            await self.app(scope, receive, send)
+            async with diagnostics():
+                await self.app(scope, receive, send)
         finally:
             session.active_requests -= 1
             session.last_activity = monotonic()

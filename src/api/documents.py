@@ -1,7 +1,6 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import UUID
-from time import perf_counter
 
 from fastapi import APIRouter, Query, Request
 
@@ -10,7 +9,7 @@ from services.documents.schemas import DocumentLink, ReferenceDocument
 from services.documents.service import MAX_UPLOAD_BYTES, check_capacity, extract_in_process, find_document
 from services.errors import ConflictError, DocumentError, NotFoundError
 from services.investigation.service import invalidate_document
-from services.debug_log import log_event
+from services.debug_log import started_at, log_event
 
 router = APIRouter(prefix="/conversations/{conversation_id}/documents", tags=["documents"])
 
@@ -48,18 +47,17 @@ async def upload_document(conversation_id: UUID, document_id: UUID, request: Req
             with source.open("rb") as stream:
                 if b"%PDF-" not in stream.read(1024):
                     raise DocumentError("PDF 파일의 내용을 확인할 수 없습니다.")
-            started = perf_counter()
+            started = started_at()
             log_event("pdf.read.started", **ids, upload_bytes=size)
             try:
                 pages = await extract_in_process(source, output, request.app.state.document_slots)
             except Exception as error:
-                log_event("pdf.read.failed", level="ERROR", **ids, error_type=type(error).__name__,
-                          error_message=str(error), elapsed_ms=round((perf_counter() - started) * 1000))
+                log_event("pdf.read.failed", level="ERROR", **ids, error=error, started=started)
                 raise
             document = ReferenceDocument(document_id=document_id, filename=name, pages=pages)
             log_event("pdf.read.completed", **ids, page_count=len(document.pages),
-                      table_counts=[len(page.tables) for page in document.pages],
-                      elapsed_ms=round((perf_counter() - started) * 1000))
+                      prepare=lambda: dict(table_count=sum(len(page.tables) for page in document.pages)),
+                      started=started)
             async with repository.edit(cid) as conversation:
                 if did in conversation.cancelled_requests:
                     raise ConflictError("사용자가 PDF 읽기를 중지했습니다.")

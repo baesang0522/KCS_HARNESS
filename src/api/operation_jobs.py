@@ -50,7 +50,7 @@ async def list_jobs(conversation_id: UUID, workspace_id:UUID, session: Session):
 async def preview_job(job_id: UUID, conversation_id: UUID, payload: JobPreview, session: Session):
     async with session.conversations.edit(str(conversation_id)) as conversation:
         job = service.find_job(session.operation_jobs, job_id, conversation_id)
-        with job_event("operation.preview", job.source, "operation", batch_row_count=len(payload.rows),
+        with job_event("operation.preview", job.source, "operation", job=job, batch_row_count=len(payload.rows),
                        selected_count=payload.selected_count) as event:
             validate_references(job, conversation)
             model_matching.validate_references(job, conversation)
@@ -67,7 +67,7 @@ async def begin_apply(job_id: UUID, conversation_id: UUID, payload: OutputPlacem
     async with session.conversations.edit(str(conversation_id)) as conversation:
         job = service.find_job(session.operation_jobs, job_id, conversation_id)
         with job_event("operation.apply_start", job.source, "operation", previous_status=job.status,
-                       output_mode=payload.mode, output_column_id=payload.column_id) as event:
+                       output_mode=payload.mode) as event:
             validate_references(job, conversation)
             model_matching.validate_references(job, conversation)
             from services.write_recovery import ensure_resolved
@@ -81,10 +81,10 @@ async def begin_apply(job_id: UUID, conversation_id: UUID, payload: OutputPlacem
 async def update_job(job_id: UUID, conversation_id:UUID, payload: JobUpdate, session: Session):
     async with session.conversations.edit(str(conversation_id)) as conversation:
         job = service.find_job(session.operation_jobs, job_id, conversation_id)
-        with job_event("operation.status", job.source, "operation", previous_status=job.status,
-                       reported_status=payload.status, replayed=job.status == payload.status, client_error=payload.error_message) as event:
+        with job_event("operation.status", job.source, "operation", job=job, previous_status=job.status,
+                       reported_status=payload.status, replayed=job.status == payload.status) as event:
             result = service.update_job(job, payload)
-            event.update(status=job.status, result_column_ids=job.result_column_ids)
+            event.update(status=job.status, result_column_count=len(job.result_column_ids))
             return result
 
 

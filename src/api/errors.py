@@ -45,7 +45,6 @@ async def service_error_response(request: Request, error: Exception):
 
 async def internal_error_response(request: Request, error: Exception):
     from services.debug_log import log_event
-    log_event("request.failed", level="ERROR", endpoint=request.url.path,
-              error_type=type(error).__name__, error_message=INTERNAL_ERROR)
+    log_event("request.failed", level="ERROR", error=error)
     # 쓰기 승인·완료 응답에서 발생한 예외일 수 있어 미쓰기 또는 재실행 가능으로 표시하지 않는다.
     return JSONResponse(status_code=500, content={"detail": INTERNAL_ERROR})

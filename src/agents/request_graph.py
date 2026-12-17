@@ -1,6 +1,5 @@
 from services.workspace import summarize_row_scopes
 import json
-from time import perf_counter
 from uuid import uuid4
 
 from typing import Annotated, TypedDict
@@ -13,15 +12,13 @@ from langchain_core.messages import (
 )
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
-from langchain_core.utils.function_calling import convert_to_openai_tool
-from langchain_core.tools import BaseTool
 from pydantic import ValidationError
 
 from agents.request_tools import build_request_tools
 from agents.review_target import check_review_tool, ReviewTargetError
-from services.errors import ModelProcessingError, TOOL_SETTINGS_ERROR, processing_error
+from services.errors import ModelProcessingError, TOOL_SETTINGS_ERROR
 from services.errors import RepeatedReadError
-from services.debug_log import error_details, log_event
+from services.debug_log import started_at, diagnostics, log_event, model_input, model_output, remember, tool_input
 from services.investigation.model_context import model_task_context
 from agents.tools.pdf_lookup import build_pdf_lookup_tools
 
@@ -78,6 +75,7 @@ def normalize_column_ids(arguments, task_context):
     return fields(arguments)
 
 
+@diagnostics("model.failed")
 async def run_request_graph(runtime, messages, task_context: dict, *, log_context=None, pdf_documents=None) -> dict:
     ids = {**(log_context or {}), "graph_id": str(uuid4())}
     tools = build_request_tools(task_context)
@@ -95,8 +93,7 @@ async def run_request_graph(runtime, messages, task_context: dict, *, log_contex
     lookup_names = {item.name for item in lookup_tools}
     model_context = summarize_row_scopes(model_task_context(task_context))
     tools_by_name = {item.name: item for item in tools}
-    tool_schema_chars = sum(len(json.dumps(convert_to_openai_tool(item), ensure_ascii=False))
-                            for item in tools if isinstance(item, BaseTool))
+    remember(ids=ids, messages=messages, tools=tools_by_name, task_context=model_context, stage="model")
     model = runtime.model.bind_tools(
         tools,
         tool_choice="required",
@@ -104,61 +101,38 @@ async def run_request_graph(runtime, messages, task_context: dict, *, log_contex
     )
 
     async def call_model(state: RequestState):
-        started = perf_counter()
-        def size(value):
-            return len(json.dumps(value, ensure_ascii=False, default=str))
-        log_event('model.input_size', **ids,
-                  system_chars=len(prompt),
-                  context_chars=size(model_context),
-                  context_section_chars={key: size(value) for key, value in model_context.items()},
-                  message_chars=[{'role': item.type, 'chars': len(item.content) if isinstance(item.content, str) else size(item.content)}
-                                 for item in state['messages']], tool_count=len(tools), tool_schema_chars=tool_schema_chars)
-        log_event("model.started", **ids, attempt=state["failures"] + 1,
-                  task_context=model_context,
-                  messages=[{"role": message.type, **({'content_chars': size(message.content)}
-                            if task_context.get('_pdf_read_refs') else {'content': message.content})}
-                            for message in state["messages"][2:]],
-                  tools=list(tools_by_name))
-        try:
-            reply = await model.ainvoke(state["messages"])
-            if not isinstance(reply, AIMessage):
-                raise ModelProcessingError(TOOL_SETTINGS_ERROR)
-        except Exception as error:
-            log_event("model.failed", level="ERROR", **ids,
-                      error_type=type(error).__name__, error_message=str(processing_error(error)), **error_details(error),
-                      elapsed_ms=round((perf_counter() - started) * 1000))
-            raise
-        log_event("model.completed", **ids, tool_calls=reply.tool_calls,
-                  invalid_tool_calls=reply.invalid_tool_calls,
-                  finish_reason=reply.response_metadata.get("finish_reason"),
-                  elapsed_ms=round((perf_counter() - started) * 1000))
+        started = started_at()
+        attempt = state["failures"] + 1
+        model_input(model_context, stage="model", attempt=attempt, content=context_json)
+        remember(ids=ids, failure_event="model.failed", model_messages=state["messages"], started=started)
+        log_event("model.started", **ids, attempt=attempt, context_chars=len(context_json), tool_count=len(tools))
+        reply = await model.ainvoke(state["messages"])
+        model_output(reply)
+        if not isinstance(reply, AIMessage):
+            raise ModelProcessingError(TOOL_SETTINGS_ERROR)
+        log_event("model.completed", **ids, reply=reply, attempt=attempt,
+                  started=started)
 
         if reply.invalid_tool_calls:
-            log_event("model.invalid_tool_calls", level="WARNING", **ids,
-                      invalid_tool_calls=reply.invalid_tool_calls)
+            remember(failure_event="model.invalid_tool_calls")
             raise ModelProcessingError(TOOL_SETTINGS_ERROR)
-
         if reply.tool_calls:
             return {"messages": [reply]}
-
-        log_event("model.missing_tool_call", level="WARNING", **ids,
-                  finish_reason=reply.response_metadata.get("finish_reason"), content=reply.content)
-
+        remember(failure_event="model.missing_tool_call")
         raise ModelProcessingError(TOOL_SETTINGS_ERROR)
 
     async def run_tool(state: RequestState):
         calls = state["messages"][-1].tool_calls
-
         if len(calls) != 1:
-            log_event("tool.rejected", level="WARNING", **ids, tool_calls=calls,
-                      reason="한 번에 하나의 도구만 호출할 수 있습니다.")
+            remember(failure_event="tool.rejected")
             raise ModelProcessingError(TOOL_SETTINGS_ERROR)
 
         call = calls[0]
-        tool_ids = {**ids, "tool_call_id": call["id"], "tool_name": call["name"],
+        tool_ids = {**ids, "tool_call_id": call["id"], "tool_name": call["name"] if call["name"] in tools_by_name else "unknown",
                     "attempt": state["failures"] + 1}
-        started = perf_counter()
-        log_event("tool.started", **tool_ids, arguments=call["args"])
+        started = started_at()
+        remember(stage="tool", failure_event="tool.failed", ids=tool_ids, arguments=call["args"], started=started)
+        log_event("tool.started", **tool_ids)
         try:
             selected = tools_by_name.get(call["name"])
             if selected is None:
@@ -166,25 +140,16 @@ async def run_request_graph(runtime, messages, task_context: dict, *, log_contex
 
             check_review_tool(task_context, call["name"], call["args"])
             arguments = normalize_column_ids(resolve_named_output(call["args"], task_context), task_context)
-            if arguments != call["args"]:
-                log_event("tool.arguments_normalized", **tool_ids, arguments=arguments)
+            tool_input(call["name"], arguments)
             decision = await selected.ainvoke(arguments)
             lookup = call['name'] in lookup_names
-            log_event("tool.completed", **tool_ids,
-                      result=({'lookup': call['name'], 'result_chars': len(json.dumps(decision, ensure_ascii=False))}
-                              if lookup else decision),
-                      elapsed_ms=round((perf_counter() - started) * 1000))
+            log_event("tool.completed", **tool_ids, started=started)
+            remember(failure_event="decision.failed", stage="decision")
             if lookup:
                 return {'messages': [ToolMessage(content=json.dumps(decision, ensure_ascii=False), tool_call_id=call['id'])]}
             return {"decision": decision}
 
         except (ValidationError, ValueError) as error:
-            log_event("tool.failed", level="WARNING", **tool_ids,
-                      error_type=type(error).__name__,
-                      error_message=(error.errors(include_input=False, include_context=False)
-                                     if isinstance(error, ValidationError) else str(error)),
-                      will_retry=state["failures"] < 1,
-                      elapsed_ms=round((perf_counter() - started) * 1000))
             if state["failures"] >= 1:
                 if isinstance(error, ValidationError) and any(
                     isinstance(part, str) and (part in {"column_id", "column_ids"} or
@@ -200,6 +165,8 @@ async def run_request_graph(runtime, messages, task_context: dict, *, log_contex
                     raise ModelProcessingError(error.answer) from error
                 raise ModelProcessingError(TOOL_SETTINGS_ERROR) from error
 
+            log_event("tool.failed", level="WARNING", **tool_ids, error=error, will_retry=True,
+                      started=started)
             if isinstance(error, ValidationError):
                 detail = "; ".join(
                     ".".join(map(str, item["loc"])) + ": " + item["msg"]
@@ -222,12 +189,6 @@ async def run_request_graph(runtime, messages, task_context: dict, *, log_contex
                 ],
             }
 
-        except Exception as error:
-            log_event("tool.failed", level="ERROR", **tool_ids,
-                      error_type=type(error).__name__, error_message=str(processing_error(error)), **error_details(error), will_retry=False,
-                      elapsed_ms=round((perf_counter() - started) * 1000))
-            raise
-
     graph = StateGraph(RequestState)
     graph.add_node("model", call_model)
     graph.add_node("tools", run_tool)
@@ -241,16 +202,12 @@ async def run_request_graph(runtime, messages, task_context: dict, *, log_contex
         lambda state: END if state["decision"] is not None else "model",
     )
 
+    context_json = json.dumps({"task_context": model_context}, ensure_ascii=False)
     result = await graph.compile().ainvoke(
         {
             "messages": [
                 SystemMessage(content=prompt),
-                HumanMessage(
-                    content=json.dumps(
-                        {"task_context": model_context},
-                        ensure_ascii=False,
-                    )
-                ),
+                HumanMessage(content=context_json),
                 *messages,
             ],
             "failures": 0,

@@ -11,6 +11,7 @@ from models.llama_cpp import create_model as create_internal_model
 from models.codex_adapter import CodexModel
 from prompts.loader import load_agent_prompt
 from settings import Settings, load_settings
+from services.debug_log import remember
 from services.errors import ModelResponseError, RESPONSE_FORMAT_ERROR, EMPTY_RESPONSE_ERROR
 
 
@@ -26,10 +27,13 @@ class CustomsHarness:
     advice_model: BaseChatModel | CodexModel | None = None
 
     async def respond(self, prompt: str, payload: dict) -> AIMessage:
+        content = json.dumps(payload, ensure_ascii=False)
+        remember(context_chars=len(content))
         response = await self.model.ainvoke([
             SystemMessage(content=prompt),
-            HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
+            HumanMessage(content=content),
         ])
+        remember(reply=response)
         if (not isinstance(response, AIMessage) or response.tool_calls or response.invalid_tool_calls
                 or not isinstance(response.content, str)):
             raise ModelResponseError(RESPONSE_FORMAT_ERROR)

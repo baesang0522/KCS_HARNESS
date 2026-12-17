@@ -1,17 +1,16 @@
 """모델 입력 예산·분할 전송·구조화 응답 검증. AI 의견과 PDF 추출이 공유한다."""
 import json
-import logging
 import re
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from pydantic import ValidationError
 
+from services.debug_log import diagnostics, log_event, model_input, model_output
 from services.errors import ModelProcessingError, RESPONSE_FORMAT_ERROR, EMPTY_RESPONSE_ERROR
 
 
 # shortcut: 입력 예산은 바이트 기준, 서버 tokenizer 연결 시 실제 토큰 기준으로 교체.
 INPUT_BYTES = 48000
-logger = logging.getLogger(__name__)
 
 
 class OutputLengthError(ModelProcessingError):
@@ -69,6 +68,7 @@ def batches(items, limit: int, *, overlap: bool = False, max_items: int | None =
         yield batch
 
 
+@diagnostics("model.failed")
 async def ask(model, prompt: str, stage: str, payload: dict, schema):
     request_payload = {
         **payload,
@@ -84,24 +84,18 @@ async def ask(model, prompt: str, stage: str, payload: dict, schema):
                 "추가 열이나 열 설명을 줄인 뒤 다시 요청하세요. 데이터는 생략하지 않았습니다."
             )
 
+        model_input(request_payload, stage=stage, attempt=attempt + 1, content=content)
         reply = await model.ainvoke([
             SystemMessage(content=prompt),
             HumanMessage(content=content),
         ])
 
+        model_output(reply)
         if not isinstance(reply, AIMessage):
             raise ModelProcessingError(RESPONSE_FORMAT_ERROR)
 
         reason = reply.response_metadata.get("finish_reason")
         if reason == "length":
-            usage = reply.response_metadata.get("token_usage") or {}
-            reasoning = reply.additional_kwargs.get("reasoning_content") or ""
-            logger.warning(
-                "조언 출력 중단: stage=%s requested_max_tokens=%s prompt_tokens=%s "
-                "completion_tokens=%s reasoning_chars=%s content_chars=%s",
-                stage, getattr(model, "max_tokens", None), usage.get("prompt_tokens"),
-                usage.get("completion_tokens"), len(reasoning), len(reply.content),
-            )
             raise OutputLengthError(
                 f"조언 생성이 토큰 한도로 중단됐습니다(단계: {stage}). "
                 "llm.advice_max_tokens와 서버의 생성·컨텍스트 한도를 확인하세요. "
@@ -128,10 +122,11 @@ async def ask(model, prompt: str, stage: str, payload: dict, schema):
         try:
             return schema.model_validate_json(text)
         except ValidationError as error:
-            errors = error.errors(include_url=False, include_input=False, include_context=False)[:8]
-            logger.warning("조언 응답 검증 실패: stage=%s attempt=%s errors=%s", stage, attempt + 1, errors)
             if attempt == 1:
                 raise ModelProcessingError(
                     RESPONSE_FORMAT_ERROR
                 ) from error
+            log_event("model.validation_failed", level="WARNING", stage=stage, attempt=attempt + 1,
+                      error=error, will_retry=True)
+            errors = error.errors(include_url=False, include_input=False, include_context=False)[:8]
             request_payload["validation_errors"] = errors
