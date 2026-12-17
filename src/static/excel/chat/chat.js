@@ -112,7 +112,7 @@
             options.onBusy(value);
         }
 
-        async function createConversation(reset) {
+        async function createConversation(reset, source) {
             var data = await api.requestJson('/conversations', {
                 method: 'POST'
             });
@@ -124,7 +124,7 @@
                 message.value = '';
                 notice.textContent = '';
             }
-            if (options.onConversationChanged) await options.onConversationChanged(conversationId);
+            if (options.onConversationChanged) await options.onConversationChanged(conversationId, source);
         }
 
         function renderMessages(messages) {
@@ -329,8 +329,8 @@
             }
         }
 
-        async function newConversation() {
-            await createConversation(true);
+        async function newConversation(source) {
+            await createConversation(true, source);
         }
 
         document.getElementById('composer').addEventListener('submit', function (event) {
