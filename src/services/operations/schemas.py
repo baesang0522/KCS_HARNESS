@@ -253,6 +253,10 @@ class Operation(StrictModel):
     destination_column_id: ColumnId | None = None
 
     @property
+    def supplier_settings(self) -> tuple[str, float]:
+        return self.similarity_method or "auto", 90 if self.similarity_threshold is None else self.similarity_threshold
+
+    @property
     def input_column_ids(self) -> list[str]:
         ids = self.column_ids + ([self.value_column_id] if self.kind == "group" else [])
         if self.kind == "dimensions" and self.condition and self.condition.column_id not in ids:

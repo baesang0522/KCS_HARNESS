@@ -1,5 +1,38 @@
 "use strict";
 (function () {
+    // A workspace sample cannot establish that unsampled supplier rows stayed unchanged.
+    window.watchSupplierSheet = async function (worksheetId) {
+        var events = [], changed = false;
+        function invalidate() { changed = true; }
+        async function finish() {
+            if (!events.length) return false;
+            try {
+                return await Excel.run(events[0].context, async function (context) {
+                    context.runtime.load("enableEvents");
+                    events.forEach(function (event) { event.remove(); });
+                    await context.sync();
+                    return context.runtime.enableEvents && !changed;
+                });
+            } catch (_) { return false; }
+        }
+        try {
+            await Excel.run(async function (context) {
+                var sheet = context.workbook.worksheets.getItem(worksheetId);
+                context.runtime.load("enableEvents");
+                await context.sync();
+                if (!context.runtime.enableEvents) return;
+                events.push(sheet.onChanged.add(function (event) {
+                    if (event.triggerSource !== "ThisLocalAddin") invalidate();
+                }));
+                events.push(sheet.onCalculated.add(invalidate));
+                events.push(sheet.onRowSorted.add(invalidate));
+                events.push(sheet.onColumnSorted.add(invalidate));
+                await context.sync();
+            });
+        } catch (_) { changed = true; }
+        return finish;
+    };
+
     window.readAgentData = async function (getInput, expected, spec, progress, check) {
         var sheet = window.operationsSheet;
         async function read() {

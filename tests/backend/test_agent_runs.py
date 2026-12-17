@@ -119,6 +119,73 @@ class AgentTests(unittest.TestCase):
                           and e['status'] == 'FAILED'], [self.rid] * 2)
         self.assertTrue(any(e.get('job_id') == jid and e.get('status') == 'FAILED' for e in events))
 
+    def test_supplier_repeat_after_completion(self):
+        group = dict(mode='existing', column_id='group')
+        pair = dict(group, score_column_id='score')
+        self.workspace['columns'].extend([dict(column_id='group', header='상호 그룹', role='reference'),
+                                          dict(column_id='score', header='상호 그룹 유사도 점수', role='reference')])
+        refs = [dict(company_name='AA', group='A')]
+        for status, output in [('APPLIED', pair), ('NO_CHANGE', pair), ('NO_CHANGE', group), ('NO_CHANGE', None)]:
+            with self.subTest(status=status, output=output), patch('api.operation_jobs.references', return_value=refs), \
+                    patch('services.operations.supplier_matching.references', return_value=refs):
+                self.start('PDF 상호를 80점 이상으로 그룹핑해줘')
+                args = dict(column_id='name', threshold=80)
+                first = self.advance('match_suppliers', dict(args, output=pair))
+                jid = self.create_job(first)
+                job = self.app.state.operation_jobs[jid]
+                job.status = status
+                if status == 'APPLIED':
+                    job.result_column_ids = ['group', 'score']
+                state = self.advance('match_suppliers', dict(args, output=output), self.receipt(first))
+                self.assertEqual(state['status'], 'WAITING_USER')
+                self.assertEqual(state['step']['supplier_candidate'], jid)
+                self.assertEqual(state['observation']['status'], status)
+                before = set(self.app.state.operation_jobs)
+                done = self.advance(receipt=self.receipt(state, unchanged_supplier_job_id=jid))
+                self.assertEqual((done['status'], done['answer'], done['step']), ('COMPLETED', '', None))
+                self.assertEqual(done['observation'], state['observation'])
+                self.assertEqual(done['steps'], 1 if status == 'APPLIED' else 2)
+                self.assertEqual(set(self.app.state.operation_jobs), before)
+                self.assertEqual(self.client.post(self.base+'/advance', json=self.last_payload).json(), done)
+
+    def test_supplier_followups_use_latest_inputs(self):
+        refs = [dict(company_name='AA', group='A')]
+        args = dict(column_id='name', threshold=80)
+        for change in ('threshold', 'method', 'input', 'range', 'filter', 'references', 'clean', 'request'):
+            with self.subTest(change=change), patch('api.operation_jobs.references', return_value=refs):
+                self.start('PDF 상호를 80점으로 그룹핑하고 상호의 공백을 지운 뒤 다시 매칭해줘')
+                first = self.advance('match_suppliers', args)
+                jid = self.create_job(first)
+                self.app.state.operation_jobs[jid].status = 'NO_CHANGE'
+                receipt = self.receipt(first)
+                workspace = self.workspace.copy()
+                updated = args.copy()
+                if change == 'threshold':
+                    updated['threshold'] = 90
+                elif change == 'method':
+                    updated['method'] = 'sequence'
+                elif change == 'input':
+                    updated['column_id'] = 'flag'
+                elif change == 'range':
+                    workspace['row_start'] = 2
+                elif change == 'filter':
+                    workspace['row_filter'] = dict(column_id='flag', operator='equals', value='Y')
+                elif change == 'clean':
+                    clean = self.advance('replace_text', dict(column_id='name', find=' ', replacement=''), receipt)
+                    clean_job = self.app.state.operation_jobs[self.create_job(clean)]
+                    clean_job.status, clean_job.result_column_ids = 'APPLIED', ['name']
+                    receipt = self.receipt(clean)
+                elif change == 'request':
+                    self.chat('resume_agent', {}, '같은 조건으로 다시 매칭해줘')
+                    receipt = None
+                state = self.advance('match_suppliers', updated, receipt, workspace=workspace)
+                if change == 'references':
+                    with patch('services.operations.supplier_matching.references', return_value=list(refs)+[dict(company_name='AB', group='B')]):
+                        state = self.advance(receipt=self.receipt(state, unchanged_supplier_job_id=jid))
+                self.assertEqual(state['status'], 'WAITING_USER')
+                self.assertNotIn('supplier_candidate', state['step'])
+                self.assertEqual(state['step']['action']['operation']['kind'], 'match_suppliers')
+
     def test_no_change_stops_eleven_repeated_conditional_updates(self):
         for condition in ('AA', 'missing'):
             with self.subTest(condition=condition):

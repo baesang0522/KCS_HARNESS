@@ -50,7 +50,28 @@
             details.appendChild(summary); details.appendChild(table); details.appendChild(previous); details.appendChild(label); details.appendChild(next);
             bubble.appendChild(details); document.getElementById("conversation").appendChild(bubble); render();
         }
+        var supplierWatch = null;
+        async function stopWatching() {
+            var finish = supplierWatch;
+            supplierWatch = null;
+            return finish && await finish();
+        }
+        function sameSupplierOutput(state) {
+            var previous = state.observation, output = previous.source.operation.output;
+            var ui = window.createOperationsUI();
+            ui.show(state.workspace.columns, []);
+            ui.configure(state.step.action.operation);
+            var next = ui.output();
+            if (next.mode === "new") {
+                return previous.status === "NO_CHANGE" && output && output.mode === "new" &&
+                    ["anchor", "side", "name"].every(function (key) { return output[key] === next[key]; });
+            }
+            var ids = previous.status === "APPLIED" ? previous.result.result_column_ids :
+                output && output.mode === "existing" ? [output.column_id, output.score_column_id].filter(Boolean) : [];
+            return ids[0] === next.column_id && ids[1] === (next.score_column_id || undefined);
+        }
         async function pause(message) {
+            await stopWatching();
             attached = false; pending = null; writeVerification = null;
             if (current && !["CANCELLED", "UNKNOWN", "COMPLETED"].includes(current.status)) {
                 try { current = await post(path(current.run_id) + "/pause", {message: message || ""}); }
@@ -78,6 +99,14 @@
                     notice.textContent = "조사 · 현재 범위와 다음 행동 확인 중…";
                     var state = await post(path(id) + "/advance", pendingSend.body, request.controller.signal);
                     chat.checkRequest(request);
+                    if (await stopWatching() && receipt && state.step && state.step.supplier_candidate &&
+                            state.step.supplier_candidate === state.observation.job_id && sameSupplierOutput(state)) {
+                        chat.checkRequest(request);
+                        pendingSend.body = {request_id: api.newRequestId(), workspace: state.workspace,
+                            receipt: {step_id: state.step.step_id, status: "SUCCEEDED",
+                                unchanged_supplier_job_id: state.step.supplier_candidate}};
+                        continue;
+                    }
                     verify = pendingSend.verify || verify;
                     pendingSend = null;
                     current = state;
@@ -124,6 +153,11 @@
         async function bind(kind, jobId) {
             if (!attached || !current || current.status !== "WAITING_USER" || !current.step) return;
             current = await post(path(current.run_id) + "/bind", {step_id: current.step.step_id, kind: kind, job_id: jobId});
+            await stopWatching();
+            var operation = current.step.action.operation;
+            if (operation && operation.kind === "match_suppliers") {
+                supplierWatch = await window.watchSupplierSheet(current.workspace.worksheet_id);
+            }
         }
         function complete(outcome, text) {
             if (!attached || !current || !current.step || !current.step.job || current.step.job.job_id !== outcome.job_id) return;
@@ -142,7 +176,7 @@
                     // The task controller already displayed this failure before sending its receipt.
                     var reportedFailure = saved.receipt.status !== "SUCCEEDED" && ["FAILED", "UNKNOWN"].includes(current.status) &&
                         reply.answer === saved.receipt.message;
-                    if (!reportedFailure) chat.appendMessage("assistant", reply.answer);
+                    if (!reportedFailure && reply.answer) chat.appendMessage("assistant", reply.answer);
                     chat.setBusy(false);
                     await options.handleUIAction(reply.ui_action, current.goal, reply.origin_request_id);
                 } catch (error) {
@@ -160,8 +194,9 @@
                 await writeVerification();
                 if (!attached) throw new Error("그룹 연결을 중지했습니다.");
             },
-            detach: function () { attached = false; pending = null; pendingSend = null; writeVerification = null; },
+            detach: function () { stopWatching(); attached = false; pending = null; pendingSend = null; writeVerification = null; },
             load: async function () {
+                await stopWatching();
                 attached = false; pending = pendingSend = null; writeVerification = null; shown.clear();
                 current = (await api.requestJson(path(), {cache: "no-store"})).run;
                 if (current) {

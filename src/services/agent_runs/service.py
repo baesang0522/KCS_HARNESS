@@ -201,6 +201,17 @@ def job_observation(link, job):
             "result": job.model_dump(mode="json", exclude={"source"})}
 
 
+def same_supplier_match(job, operation, workspace):
+    source = job.source
+    previous = source.operation
+    return (
+        previous.column_ids == operation.column_ids
+        and previous.supplier_settings == operation.supplier_settings
+        and source.row_start == workspace.row_start and source.row_count == workspace.row_count
+        and row_scope_comparison_key(source.row_filter) == row_scope_comparison_key(workspace.row_filter)
+    )
+
+
 def reconcile_job(run, operation_jobs, formula_jobs):
     job = job_for(run, operation_jobs, formula_jobs)
     if job is None:
@@ -263,6 +274,25 @@ async def advance(*, conversation, conversation_id, run_id, payload, runtime, op
         run.workspace.get(key) != workspace.get(key) for key in ("row_start", "row_count", "row_filter")
     ):
         raise ConflictError("읽기를 요청한 범위와 결과의 범위가 다릅니다.")
+    if receipt and receipt.unchanged_supplier_job_id:
+        jid = str(receipt.unchanged_supplier_job_id)
+        if (receipt.status != "SUCCEEDED" or run.step.get("job") or run.step.get("supplier_candidate") != jid
+                or workspace != run.workspace):
+            raise ConflictError("직전 거래처 비교와 현재 단계가 일치하지 않습니다.")
+        from services.operations.supplier_matching import validate_references
+        job = operation_jobs.get(jid)
+        if not job:
+            raise ConflictError("직전 거래처 비교 기록을 확인하지 못했습니다.")
+        run.requests[request_id] = digest
+        run.request_id = request_id
+        try:
+            validate_references(job, conversation)
+        except ConflictError:
+            # Let the normal job creation path validate the latest PDF list.
+            run.step.pop("supplier_candidate")
+        else:
+            run.status, run.answer, run.step = "COMPLETED", "", None
+        return public(run)
     run.requests[request_id] = digest
     run.request_id = request_id
     run.workspace = workspace
@@ -283,10 +313,13 @@ async def advance(*, conversation, conversation_id, run_id, payload, runtime, op
             if run.history:
                 run.answer += f" 앞서 완료한 {len(run.history)}개 단계의 결과는 유지했어."
             return public(run)
+        completed_operation = None
         if run.step and run.step.get("job"):
             automatic = run.step["action"].get("auto_apply", False)
             if reconcile_job(run, operation_jobs, formula_jobs):
                 return public(run)
+            if receipt and run.history[-1]["kind"] == "operation":
+                completed_operation = operation_jobs[run.history[-1]["job_id"]]
             run.deadline = None
             if not automatic and run.observation["status"] == "APPLIED":
                 # An approved write restarts the automatic segment's guards.
@@ -379,13 +412,18 @@ async def advance(*, conversation, conversation_id, run_id, payload, runtime, op
                 repeat_action.update(row_start=workspace["row_start"], row_count=workspace["row_count"],
                                      row_filter=row_scope_comparison_key(payload.workspace.row_filter))
         key = fingerprint(repeat_action)
-        if key in run.seen:
+        supplier_followup = (completed_operation and completed_operation.source.operation.kind == "match_suppliers"
+                             and action["type"] == "configure_operation" and parsed.operation.kind == "match_suppliers")
+        if key in run.seen and not supplier_followup:
             run.status, run.answer = "PAUSED", "같은 행동이 반복되어 멈췄습니다. 결과를 확인하고 다음 조건을 알려주세요."
             return public(run)
         run.seen.add(key)
         run.status = "WAITING_EXCEL" if action["type"] in {"agent_read", "change_scope"} else "WAITING_USER"
         run.answer = answer
         run.step = {"step_id": str(uuid4()), "action": action, "job": None}
+        if supplier_followup and same_supplier_match(completed_operation, parsed.operation, payload.workspace):
+            # Excel resolves omitted outputs and checks edits through the model response.
+            run.step["supplier_candidate"] = run.history[-1]["job_id"]
     except asyncio.CancelledError:
         run.status, run.answer = "CANCELLED", "조사 실행을 중지했습니다. 이미 시작한 쓰기는 결과 확인이 필요합니다."
         raise

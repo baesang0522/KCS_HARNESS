@@ -19,7 +19,8 @@ async function setup(values=['MATCH','LOW','MATCH','BORDER','']){
  ['workspace/workspace_sheet.js','workspace/table_reader.js','operations/operations_sheet.js','operations/operations_ui.js','operations/operation_jobs.js','operations/operations.js','formula/workspace_formula.js','workspace/workspace_ui.js','workspace/result_dependencies.js','workspace/workspace_actions.js','workspace/workspace.js'].forEach(h.load);
  h.captureWorkspaceActions();
  controller=h.window.createWorkspaceController({messages:h.messages,api,getConversationId:()=> 'conversation',isBusy:()=>busy,
-  setBusy:v=>{busy=v;controller?.setBusy(v);},complete:message=>completed.push(message),enterConversation(){},beforeApply:async()=>{if(h.unsavedPDF)throw Error('검토 시트에 반영하지 않은 수정');}});
+  setBusy:v=>{busy=v;controller?.setBusy(v);},onJobCreated:(kind,id)=>h.agent?.bind(kind,id),
+  complete:(message,outcome)=>{completed.push(message);h.agent?.complete(outcome,message);},enterConversation(){},beforeApply:async()=>{if(h.unsavedPDF)throw Error('검토 시트에 반영하지 않은 수정');}});
  await h.workspaceActions.restore();
  const operation={kind:'match_suppliers',column_ids:[f.work.columns[0].column_id]};
  async function preview(output,method="levenshtein",threshold){await controller.configure({...operation,output,similarity_method:method,similarity_threshold:threshold});await controller.previewOperation();}
@@ -153,4 +154,75 @@ test('existing output uses server decision before score rounding at decimal thre
  const f=await setup(['ROUND']);await f.preview();await f.h.messages.command('적용');
  await f.preview(undefined,'levenshtein',84.6153851);await f.h.messages.command('적용');
  assert.deepEqual(f.sheet.cells[1].slice(2,4),['뒤','84.615385']);
+});
+
+test('automatic supplier follow-up checks actual output and sheet edits before preparing another job',async()=>{
+ for(const scenario of ['omitted','group','pair','no rows','no change','no change edit','other group','other score','new','edit','disabled']){
+  const f=await setup([scenario.startsWith('no change')?'':'MATCH']),{h,host,sheet,controller,requests}=f;
+  const existing={mode:'existing',column_id:f.work.columns[1].column_id};
+  if(scenario.startsWith('no change'))sheet.cells[1][2]='';
+  const noChange=scenario.startsWith('no ');
+  const operation={kind:'match_suppliers',column_ids:[f.work.columns[0].column_id],similarity_threshold:80};
+  if(noChange)operation.output=existing;
+  const events={},context=host.context;
+  context.runtime={load(){},enableEvents:scenario!=='disabled'};
+  host.Excel.run=(...args)=>args.at(-1)(context);
+  for(const key of ['onChanged','onCalculated','onRowSorted','onColumnSorted']){
+   sheet[key]={add(fn){events[key]=fn;return {context,remove(){delete events[key];}};}};
+  }
+  h.load('chat/agent_sheet.js');h.load('chat/agent.js');
+  let reads=0,confirmed=0,scheduled,state;
+  const read=h.window.operationsSheet.read;
+  h.window.operationsSheet.read=(...args)=>{if(!args[6])reads++;return read(...args);};
+  h.window.setTimeout=fn=>{scheduled=fn;};
+  const answers=[];
+  const api={newRequestId:()=> 'request',requestJson:async(url,options)=>{
+   const {workspace,receipt}=JSON.parse(options.body);
+   if(url.endsWith('/bind')){state.step.job={job_id:'job'};return state;}
+   if(receipt?.unchanged_supplier_job_id){
+    confirmed++;return {...state,status:'COMPLETED',answer:'',step:null};
+   }
+   const next={...operation};
+   const step={step_id:'first',action:{type:'configure_operation',operation:next}};
+   if(receipt){
+    const source=requests.find(r=>r.url==='/operation-jobs').body;
+    const result=requests.find(r=>r.body.status==='APPLIED')?.body;
+    const [group,score]=result?.result_column_ids||[];
+    if(scenario.endsWith('edit')){sheet.cells[1][1]='OTHER';events.onChanged({triggerSource:'Unknown'});}
+    if(['group','pair','other score'].includes(scenario))next.output={mode:'existing',column_id:group};
+    if(scenario==='pair')next.output.score_column_id=score;
+    if(scenario==='other score')next.output.score_column_id=existing.column_id;
+    if(scenario==='other group')next.output=existing;
+    if(scenario==='new')next.output={mode:'new'};
+    step.step_id='next';step.supplier_candidate='job';
+    step.observation={status:noChange?'NO_CHANGE':'APPLIED',job_id:'job',source,result};
+   }
+   return state={run_id:'run',workspace,status:'WAITING_USER',step,observation:step.observation,answer:'준비'};
+  }};
+  const request={controller:new AbortController()};
+  const chat={getConversationId:()=> 'conversation',checkRequest(){},isBusy:()=>false,beginRequest:()=>request,
+   setBusy(){},endRequest(){},appendMessage:(_,text)=>answers.push(text)};
+  async function handleUIAction(action){
+   if(action){await controller.configure(action.operation);await controller.previewOperation();}
+  }
+  h.agent=h.window.createAgentController({api,chat,getWorkspace:()=>controller,handleUIAction});
+  await handleUIAction((await h.agent.run({run_id:'run'},request)).ui_action);
+  if(!noChange){await h.messages.command('적용');events.onChanged?.({triggerSource:'ThisLocalAddin'});}
+  assert.equal(requests.at(-1).body.status,noChange?'NO_CHANGE':'APPLIED',scenario);
+  const counts=()=>[requests.filter(r=>r.url==='/operation-jobs').length,reads,requests.filter(r=>r.url.includes('/preview')).length];
+  const before=counts();
+  h.agent.flush();await scheduled();
+  const duplicate=['omitted','group','pair','no rows','no change'].includes(scenario);
+  assert.equal(confirmed,Number(duplicate),scenario+answers);
+  if(duplicate){
+   assert.deepEqual(counts(),before);assert.deepEqual(answers,[]);assert.deepEqual(events,{});
+   assert.equal(f.completed.length,1);
+  }else{
+   assert.equal(counts()[0],before[0]+1,scenario);
+   if(scenario==='no change edit'){
+    assert.equal(requests.filter(r=>r.url.includes('/preview')).at(-1).body.rows[0].values[0],'OTHER');
+    assert.equal(requests.at(-1).body.status,'PREVIEW_READY');
+   }
+  }
+ }
 });
