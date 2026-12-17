@@ -1,4 +1,3 @@
-from services.debug_log import log_event
 from services.operations.rules import preprocess, split_value, model_candidates
 from services.operations.schemas import OperationRequest, OperationResponse, Row, mapping_key
 
@@ -18,8 +17,6 @@ def value_catalog(values: list[str]) -> dict:
 
 def execute(payload: OperationRequest) -> OperationResponse:
     operation = payload.operation
-    log_event("operation.execute", operation_kind=operation.kind,
-              group_mode=operation.group_mode, source_row=operation.source_row)
     if operation.kind == "dimensions":
         from services.operations.dimensions import DimensionParser, NAMES
         parser = DimensionParser(operation.dimensions)

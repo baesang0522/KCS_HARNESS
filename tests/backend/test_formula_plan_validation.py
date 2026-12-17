@@ -81,10 +81,12 @@ class FormulaPlanErrorTests(unittest.IsolatedAsyncioTestCase):
         async def respond(*args):
             return SimpleNamespace(content=json.dumps(plan(True)))
         runtime = SimpleNamespace(respond=respond, formula_prompt='test', settings=SimpleNamespace(llm=SimpleNamespace(timeout_seconds=1)))
-        with self.assertLogs('services.formula.service', level='ERROR'):
+        with patch('builtins.print') as output:
             result = await plan_formula_job(source.formula_job_id, {str(source.formula_job_id):job}, runtime)
         self.assertEqual(result['status'], 'FAILED')
         self.assertIsNone(result['preview'])
+        failure, = [json.loads(c.args[0]) for c in output.call_args_list if json.loads(c.args[0])['level']=='ERROR']
+        self.assertEqual(failure['error_type'], 'ValidationError')
         self.assertIn('시작·끝 행', result['error'])
         self.assertIn('AI가 만든', result['error'])
         self.assertNotIn('구체적으로', result['error'])
@@ -168,14 +170,18 @@ class FormulaPlanRetryTests(unittest.IsolatedAsyncioTestCase):
         previous = FormulaPreview(plan=parse_formula_plan(json.dumps(self.valid)))
         job = FormulaJob(source=self.source, status='FAILED', preview=previous)
         self.responses(json.dumps(self.valid)+'\n\n설명', json.dumps(self.valid)+'\n\n설명')
-        with self.assertLogs('services.formula.service', level='ERROR'), patch('services.formula.planner.log_event') as log:
+        with patch('builtins.print') as output:
             result = await plan_formula_job(self.source.formula_job_id, {str(self.source.formula_job_id):job}, self.runtime)
         self.assertEqual(self.runtime.respond.await_count, 2)
         self.assertEqual(result['status'], 'FAILED')
         self.assertIsNone(result['preview'])
         self.assertIsNone(result['approved_preview_id'])
         self.assertIn('JSON', result['error'])
-        self.assertFalse(log.call_args.kwargs['will_retry'])
+        retry, final = [json.loads(c.args[0]) for c in output.call_args_list]
+        self.assertEqual((retry['level'], retry['attempt'], retry['will_retry']), ('WARNING', 1, True))
+        self.assertEqual((final['level'], final['attempt'], final['will_retry']), ('ERROR', 2, False))
+        self.assertEqual(final['status'], result['status'])
+        self.assertEqual(final['validation_errors'][0]['type'], 'json_invalid')
 
     async def test_clarification_and_valid_plan_are_not_retried(self):
         for value, status in [(self.valid, 'PREVIEW_READY'),

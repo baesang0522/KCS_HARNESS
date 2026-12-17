@@ -64,9 +64,9 @@ def select_catalog_scope(catalog, rule):
             available = {value_of(cell) for cell in selected}
             unknown = set(values) - available
             if unknown:
-                return [], dict(field=field, unknown_values=sorted(unknown), available_values=sorted(available))
+                return [], dict(field=field, unknown_count=len(unknown), available_count=len(available))
             selected = [cell for cell in selected if value_of(cell) in values]
-    return selected, {} if selected else dict(field="scope", unknown_values=[], available_values=[])
+    return selected, {} if selected else dict(field="scope", unknown_count=0, available_count=0)
 
 
 def apply_catalog_rules(catalog, rules):
@@ -79,9 +79,8 @@ def apply_catalog_rules(catalog, rules):
         selected, issue = select_catalog_scope(catalog, rule)
         if issue:
             scope = {field: getattr(rule, field) for field in ("table_ids", "row_numbers", "groups", "specifications")}
-            log_event("pdf.catalog_rule.unresolved", level="WARNING", **issue, requested_scope=scope,
-                      document_id=evidence[0].document_id,
-                      evidence=[ref.model_dump() for ref in rule.evidence])
+            log_event("pdf.catalog_rule.unresolved", level="WARNING", **issue,
+                      prepare=lambda: dict(document_id=evidence[0].document_id, evidence_count=len(rule.evidence)))
             scope_text = "; ".join(f"{label}: {', '.join(scope[field])}" for field, label in
                 (("table_ids", "표"), ("row_numbers", "순번"), ("groups", "분류"), ("specifications", "규격")) if scope[field])
             details = "; ".join(filter(None, ["HS: " + ", ".join(rule.hs_codes) if rule.hs_codes else "",

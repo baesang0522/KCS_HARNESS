@@ -9,7 +9,7 @@ from uuid import uuid4
 from langchain_core.messages import HumanMessage
 from pydantic import ValidationError
 from services.errors import ConflictError, NotFoundError, RepeatedReadError, ModelProcessingError, processing_error
-from services.debug_log import error_details, log_event
+from services.debug_log import diagnostics, log_event, remember
 from services.agent_runs.schemas import AgentRun, ReadAction
 from services.operations.schemas import CombinedRowFilter, FilterGroup, RowFilter, RowScope
 from services.similarity import SimilarityRequest, inspect_similarity
@@ -225,6 +225,7 @@ def reconcile_job(run, operation_jobs, formula_jobs):
     return False
 
 
+@diagnostics()
 async def advance(*, conversation, conversation_id, run_id, payload, runtime, operation_jobs, formula_jobs):
     from agents.request_graph import run_request_graph
     from agents.request_router import RequestDecision
@@ -234,6 +235,7 @@ async def advance(*, conversation, conversation_id, run_id, payload, runtime, op
     run = find_run(conversation, run_id)
     ids = {"conversation_id": conversation_id, "request_id": str(payload.request_id), "run_id": str(run_id),
            "origin_request_id": run.origin_request_id}
+    remember(ids=ids, user_request=run.user_request)
     workspace = payload.workspace.model_dump(mode="json")
     if not same_workspace(run.workspace, workspace):
         raise ConflictError("실행 중인 작업표와 응답의 작업표가 다릅니다.")
@@ -270,6 +272,9 @@ async def advance(*, conversation, conversation_id, run_id, payload, runtime, op
             if job:
                 run.observation = job_observation(run.step["job"], job)
             run.status = "UNKNOWN" if receipt.status == "UNKNOWN" or job and job.status in {"APPLYING", "UNKNOWN"} else "FAILED"
+            if run.status == "FAILED" and not (job and (job.status == "FAILED" or getattr(job, "_preview_failed", False))):
+                log_event("agent.advance.failed", level="ERROR", **ids, step_id=receipt.step_id,
+                          job_id=(run.step.get("job") or {}).get("job_id"), status=run.status)
             run.answer = receipt.message or "실행 결과를 확인하지 못했습니다. 자동 재실행하지 않습니다."
             if run.status == "FAILED" and (job is None or job.status not in {"APPLIED", "NO_CHANGE"}):
                 if job and job.status in {"CREATED", "PREVIEW_READY", "NEEDS_INPUT"}:
@@ -387,10 +392,8 @@ async def advance(*, conversation, conversation_id, run_id, payload, runtime, op
     except RepeatedReadError:
         run.status, run.step = "PAUSED", None
         run.answer = "이미 읽은 결과에서 다음 작업으로 연결하지 못해 멈췄습니다. 이번 중복 조회나 추가 셀 변경은 실행하지 않았습니다."
-        log_event("agent.repeat_blocked", **ids, answer=run.answer)
+        log_event("agent.repeat_blocked", level="WARNING", **ids, status=run.status, error_type="RepeatedReadError")
     except Exception as error:
-        log_event("agent.failed", level="ERROR", **ids, step=run.step,
-                  error_type=type(error).__name__, error_message=str(processing_error(error)), **error_details(error))
         try:
             job = job_for(run, operation_jobs, formula_jobs)
         except ConflictError:
@@ -404,6 +407,7 @@ async def advance(*, conversation, conversation_id, run_id, payload, runtime, op
                 if run.step["job"]["kind"] == "formula":
                     job.preview = None
             run.status, run.step = "FAILED", None
+            log_event("agent.failed", level="ERROR", **ids, status=run.status, error=error)
             run.answer = str(processing_error(error))
             if run.history:
                 run.answer += f" 앞서 완료한 {len(run.history)}개 단계의 결과는 유지했어. 실패한 후속 단계에서는 셀을 변경하지 않았어."

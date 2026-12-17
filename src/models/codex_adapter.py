@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from langchain_core.messages import AIMessage, ToolMessage
 from services.errors import ModelProcessingError, ModelResponseError, TOOL_SETTINGS_ERROR, RESPONSE_FORMAT_ERROR, EMPTY_RESPONSE_ERROR
-from services.debug_log import log_event
+from services.debug_log import remember
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
 
@@ -154,7 +154,7 @@ class CodexModel:
 
             if process.returncode != 0:
                 reason, message = cli_failure(stderr)
-                log_event("codex.failed", level="ERROR", exit_code=process.returncode, reason=reason)
+                remember(exit_code=process.returncode, reason=reason, cli_message=message)
                 raise ModelProcessingError(message)
 
             try:

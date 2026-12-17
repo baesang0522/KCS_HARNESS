@@ -98,6 +98,27 @@ class AgentTests(unittest.TestCase):
     def write_step(self, receipt=None):
         return self.advance('update_matching_rows',dict(condition_column_id='name',operator='equals',value='AA',destination_column_id='flag',assigned_value='Y'),receipt)
 
+    def test_preview_failure_is_logged_once_across_status_and_receipt_replay(self):
+        with patch('builtins.print') as output:
+            self.start()
+            state = self.write_step()
+            jid = self.create_job(state)
+            base = '/operation-jobs/' + jid
+            params = dict(conversation_id=self.cid)
+            response = self.client.post(base+'/preview', params=params,
+                json=dict(rows=[dict(excel_row=99, values=['AA', ''])]))
+            self.assertEqual(response.status_code, 422)
+            result = self.client.post(base+'/status', params=params, json=dict(status='FAILED'))
+            self.assertEqual(result.json()['status'], 'FAILED')
+            failed = self.advance(receipt=self.receipt(state, status='FAILED'))
+            self.assertEqual(failed['status'], 'FAILED')
+            self.assertEqual(self.client.post(self.base+'/advance', json=self.last_payload).json(), failed)
+        events = [json.loads(call.args[0]) for call in output.call_args_list]
+        self.assertEqual([e['event'] for e in events if e['level'] == 'ERROR'], ['operation.preview.failed'])
+        self.assertEqual([e.get('run_id') for e in events if e.get('event') == 'agent.advance.completed'
+                          and e['status'] == 'FAILED'], [self.rid] * 2)
+        self.assertTrue(any(e.get('job_id') == jid and e.get('status') == 'FAILED' for e in events))
+
     def test_no_change_stops_eleven_repeated_conditional_updates(self):
         for condition in ('AA', 'missing'):
             with self.subTest(condition=condition):
@@ -335,15 +356,17 @@ class AgentTests(unittest.TestCase):
             self.advance('answer_question', dict(answer='실제 결과 확인 완료'), self.receipt(first, rows=self.rows))
         events = [json.loads(call.args[0]) for call in output.call_args_list]
         received = [item for item in events if item['event'] == 'agent.advance.received'][-1]
-        self.assertEqual(received['payload']['receipt']['rows'], {'count': len(self.rows), 'omitted': True})
-        self.assertEqual(received['payload']['receipt']['step_id'], first['step']['step_id'])
+        self.assertNotIn('payload', received)
+        self.assertEqual(received['row_count'], len(self.rows))
+        self.assertEqual(received['step_id'], first['step']['step_id'])
         tool = next(item for item in events if item['event'] == 'tool.started' and item['tool_name'] == 'answer_question')
         self.assertEqual(tool['conversation_id'], self.cid)
         self.assertEqual(tool['request_id'], received['request_id'])
         self.assertEqual(tool['run_id'], self.rid)
         completed = [item for item in events if item['event'] == 'agent.advance.completed'][-1]
-        self.assertEqual(completed['result']['status'], 'COMPLETED')
-        self.assertEqual(completed['result']['observation']['groups'], {'count': 2, 'omitted': True})
+        self.assertEqual(completed['status'], 'COMPLETED')
+        self.assertNotIn('result', completed)
+        self.assertEqual(completed['group_count'], 2)
         # Logging must not alter the evidence sent to the model or kept for later steps.
         self.assertEqual(self.calls[-1]['agent_run']['observation']['groups'][0]['values'], ['AA'])
         self.assertEqual(self.agent_run.read_results[-1]['result']['groups'][0]['count'], 2)
@@ -422,7 +445,12 @@ class AgentTests(unittest.TestCase):
         self.start(); state = self.write_step(); jid = self.create_job(state)
         job = self.app.state.operation_jobs[jid]
         job.status = 'PREVIEW_READY'
-        result = self.advance(receipt=self.receipt(state, status='FAILED', message='검증 실패'))
+        with patch('builtins.print') as output:
+            result = self.advance(receipt=self.receipt(state, status='FAILED', message='검증 실패'))
+            self.assertEqual(self.client.post(self.base+'/advance', json=self.last_payload).json(), result)
+        events = [json.loads(call.args[0]) for call in output.call_args_list]
+        failure, = [e for e in events if e['level'] == 'ERROR']
+        self.assertEqual((failure['job_id'], failure['error_type']), (jid, 'ClientFailure'))
         self.assertEqual(result['status'], 'FAILED')
         self.assertIsNone(result['step'])
         self.assertEqual(job.status, 'FAILED')
