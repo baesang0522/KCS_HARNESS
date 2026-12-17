@@ -142,10 +142,11 @@ class PDFHybridTests(unittest.IsolatedAsyncioTestCase):
                 log.assert_called_once()
                 args, fields = log.call_args
                 self.assertEqual(args, ('pdf.catalog_rule.unresolved',))
-                self.assertEqual(fields['requested_scope'][field], values)
-                self.assertEqual(fields['unknown_values'], sorted(set(values) - set(available)))
-                self.assertEqual(fields['available_values'], sorted(available))
-                self.assertEqual(str(fields['document_id']), self.did)
+                self.assertEqual(fields['field'], field)
+                self.assertEqual(fields['unknown_count'], len(set(values) - set(available)))
+                self.assertEqual(fields['available_count'], len(available))
+                self.assertEqual(str(fields['prepare']()['document_id']), self.did)
+                self.assertNotIn('requested_scope', fields)
 
     async def test_valid_rules_survive_unresolved_rule_without_applying_its_valid_subset(self):
         self.document([dict(page_number=1, text='원문 조건', readable=True), self.table_page(2)])
@@ -163,14 +164,16 @@ class PDFHybridTests(unittest.IsolatedAsyncioTestCase):
         self.document([dict(page_number=1, text='원문 조건', readable=True), self.table_page(2)])
         self.result['table_rules'] = [dict(table_ids=['p99t1'], requirements='조건',
                                          evidence=[dict(page_number=99, source_id=1)])]
-        with patch('services.investigation.extraction.log_event') as log:
+        with patch('builtins.print') as log:
             with self.assertRaisesRegex(ModelProcessingError, '근거 위치'):
                 await self.extract()
         self.assertEqual(self.conversation.investigation.revision, 0)
         self.assertEqual(self.conversation.investigation.conditions, [])
-        event = next(call for call in log.call_args_list if call.args == ('pdf.evidence.rejected',))
-        self.assertEqual(event.kwargs['reason'], 'unknown_source')
-        self.assertEqual(event.kwargs['invalid_reference'], dict(page_number=99, source_id=1))
+        events = [json.loads(call.args[0]) for call in log.call_args_list]
+        event, = [e for e in events if e['level'] != 'INFO']
+        self.assertEqual((event['event'], event['level']), ('pdf.evidence.rejected', 'ERROR'))
+        self.assertEqual(event['reason'], 'unknown_source')
+        self.assertEqual((event['page_number'], event['source_id']), (99, 1))
 
     async def test_marker_only_rule_preserves_236_cells_and_valid_rule_and_logs_after_model_completion(self):
         rows = [[str(i + 1), f'GENERAL-{i}', f'MODEL-{i}'] for i in range(118)]
@@ -192,7 +195,9 @@ class PDFHybridTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(events.index('pdf.model.completed'), events.index('pdf.evidence.rejected'))
         event = next(call for call in log.call_args_list if call.args == ('pdf.evidence.rejected',))
         self.assertEqual(event.kwargs['reason'], 'table_marker_only')
-        self.assertEqual(event.kwargs['candidate']['evidence'], unsupported['evidence'])
+        self.assertEqual(event.kwargs['evidence_count'], len(unsupported['evidence']))
+        self.assertEqual(event.kwargs['level'], 'WARNING')
+        self.assertNotIn('candidate', event.kwargs)
         self.assertEqual(event.kwargs['direct_conditions'], 236)
 
     async def test_marker_only_standalone_proposal_does_not_replace_direct_models(self):
@@ -245,7 +250,13 @@ class PDFHybridTests(unittest.IsolatedAsyncioTestCase):
                           continuation_sources=[dict(page_number=1, source_id=1)], warnings=[])
             return AIMessage(content=json.dumps(result))
         self.runtime.advice_model.ainvoke = reply
-        state = await self.extract()
+        with patch('builtins.print') as output:
+            state = await self.extract()
+        events = [json.loads(c.args[0]) for c in output.call_args_list]
+        self.assertEqual([e['event'] for e in events if e['level']=='INFO'],
+                         ['pdf.extraction.route', 'pdf.model.started', 'pdf.model.completed'])
+        self.assertEqual([(e['level'], e['attempt'], e['will_retry']) for e in events if e['level']!='INFO'],
+                         [('WARNING', 1, True), ('WARNING', 2, True)])
         self.assertEqual(len(state.conditions), 3)
         self.assertTrue(all(c.target.hs_codes == ['7208511000'] for c in state.conditions))
         self.assertEqual(successful, [(1, i) for i in range(1, 14)] + [(2, 1)])

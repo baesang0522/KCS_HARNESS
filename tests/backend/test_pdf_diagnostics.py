@@ -12,6 +12,7 @@ import httpx
 from langchain_core.messages import AIMessage
 from openai import APITimeoutError
 
+from main import TaskpaneApp
 from session_fixture import session_headers
 from services.documents.schemas import ReferenceDocument
 from services.errors import DocumentError
@@ -21,7 +22,7 @@ from test_pdf_tables import table_pdf
 
 class PDFDiagnosticsTests(unittest.TestCase):
     def setUp(self):
-        self.app = make_app()
+        self.app = make_app(TaskpaneApp)
         self.client = TestClient(self.app, headers=session_headers(self.app))
         self.cid = self.client.post('/conversations').json()['conversation_id']
         self.did = str(uuid4())
@@ -41,6 +42,24 @@ class PDFDiagnosticsTests(unittest.TestCase):
         conversation.documents[self.did] = ReferenceDocument(document_id=self.did, filename='ordinary.pdf',
             pages=[dict(page_number=1, text='대상 회사 ACME', readable=True)])
 
+    def test_upload_validation_and_storage_failure_are_logged_once(self):
+        pages = [dict(page_number=1, text='PRIVATE TEXT', readable=True)]
+        for content, location in [(b'PRIVATE', 'upload_document'), (b'%PDF-PRIVATE', 'check_capacity')]:
+            with self.subTest(location=location), patch('builtins.print') as output, \
+                    patch('api.documents.extract_in_process', return_value=pages), \
+                    patch('services.documents.service.MAX_CONVERSATION_TEXT_BYTES', 1):
+                response = self.client.post(f'/conversations/{self.cid}/documents/{self.did}?filename=PRIVATE.pdf',
+                                            content=content)
+                self.assertEqual(response.status_code, 422)
+                self.assertNotIn(self.did, self.app.state.conversations._conversations[self.cid].documents)
+                events = self.events(output)
+                self.assertNotIn('PRIVATE', str(events))
+                failure, = [e for e in events if e['level'] == 'ERROR']
+                self.assertEqual((failure['conversation_id'], failure['document_id']), (self.cid, self.did))
+                self.assertEqual(failure['event'], 'pdf.upload.failed')
+                self.assertEqual(failure['error_type'], 'DocumentError')
+                self.assertEqual(failure['error_location']['function'], location)
+
     def test_upload_and_direct_table_route_show_progress_without_calling_model(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'models.pdf'
@@ -55,7 +74,7 @@ class PDFDiagnosticsTests(unittest.TestCase):
         self.assertEqual([item['event'] for item in events], [
             'pdf.upload.received', 'pdf.read.started', 'pdf.read.completed',
             'pdf.extraction.received', 'pdf.extraction.route', 'pdf.extraction.completed'])
-        self.assertEqual(events[2]['table_counts'], [1, 1])
+        self.assertEqual((events[2]['page_count'], events[2]['table_count']), (2, 2))
         self.assertEqual(events[4]['mode'], 'table')
         self.assertEqual(len(result.json()['conditions']), 7)
         self.model.ainvoke.assert_not_called()
@@ -69,7 +88,7 @@ class PDFDiagnosticsTests(unittest.TestCase):
         self.assertIn('모델 응답 대기가 시간 초과', response.json()['detail'])
         events = self.events(output)
         self.assertEqual(events[1]['mode'], 'llm')
-        self.assertEqual(events[1]['pages'][0]['tables'], 0)
+        self.assertEqual(events[1]['table_count'], 0)
         self.assertEqual(events[2]['event'], 'pdf.model.started')
         self.assertEqual(events[-1]['event'], 'pdf.extraction.failed')
         self.assertEqual(events[-1]['cause_type'], 'TimeoutError')
@@ -84,7 +103,9 @@ class PDFDiagnosticsTests(unittest.TestCase):
         self.assertEqual(response.status_code, 502)
         failed = self.events(output)[-1]
         self.assertEqual(failed['cause_type'], 'ConnectionError')
-        self.assertEqual(failed['cause_message'], 'upstream connection refused')
+        self.assertNotIn('upstream connection refused', str(self.events(output)))
+        self.assertEqual([e for e in self.events(output) if e['level']=='ERROR'], [failed])
+        self.assertIn('연결', failed['error_message'])
 
     def test_slow_reply_uses_model_timeout_instead_of_130_second_outer_deadline(self):
         self.ordinary_document()
@@ -118,7 +139,7 @@ class PDFDiagnosticsTests(unittest.TestCase):
         self.assertEqual(conversation.investigation.revision, 0)
 
     def test_reader_failure_is_distinct_from_model_failure(self):
-        with patch('api.documents.extract_in_process', new=AsyncMock(side_effect=DocumentError('PDF 읽기 실패'))), \
+        with patch('api.documents.extract_in_process', new=AsyncMock(side_effect=DocumentError('PRIVATE PDF 읽기 실패'))), \
                 patch('builtins.print') as output:
             response = self.client.post(f'/conversations/{self.cid}/documents/{self.did}?filename=models.pdf',
                                         content=b'%PDF-test')
@@ -127,3 +148,9 @@ class PDFDiagnosticsTests(unittest.TestCase):
         self.assertEqual([item['event'] for item in events],
                          ['pdf.upload.received', 'pdf.read.started', 'pdf.read.failed'])
         self.assertEqual(events[-1]['error_type'], 'DocumentError')
+        self.assertNotIn(self.did, self.app.state.conversations._conversations[self.cid].documents)
+        self.assertNotIn('PRIVATE', str(events))
+        failure, = [e for e in events if e['level'] == 'ERROR']
+        self.assertEqual(failure['event'], 'pdf.read.failed')
+        self.assertEqual((failure['conversation_id'], failure['document_id']), (self.cid, self.did))
+        self.assertEqual(failure['error_location']['function'], 'upload_document')

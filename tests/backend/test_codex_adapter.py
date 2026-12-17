@@ -124,7 +124,7 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
                                                 log_context={'request_id': 'req-1', 'conversation_id': 'conv-1'})
                 self.assertIn(message, str(caught.exception))
                 events = [json.loads(call.args[0]) for call in output.call_args_list]
-                cli = next(item for item in events if item['event'] == 'codex.failed')
+                cli, = [item for item in events if item['level'] == 'ERROR']
                 self.assertEqual(cli['reason'], reason)
                 self.assertEqual(cli['exit_code'], 1)
                 correlated = next(item for item in events if item['event'] == 'model.failed')

@@ -3,7 +3,7 @@ import hashlib
 
 from services.errors import ConflictError, NotFoundError, processing_error
 from services.recommendation.analysis import generate_advice
-from services.debug_log import error_details, log_event
+from services.debug_log import diagnostics, log_event, remember
 from models.structured import dumps
 from services.recommendation.schemas import AdviceRequest
 from services.workspace import resolve_columns
@@ -23,6 +23,7 @@ def resolve_advice_columns(workspace: dict | None, ids: list[str] | None) -> lis
     return list(resolve_columns({**workspace, "columns": columns}, ids))
 
 
+@diagnostics()
 async def process_recommendation(
     *,
     runtime,
@@ -75,6 +76,7 @@ async def process_recommendation(
                 raise ConflictError("요청한 분석 행 범위와 전달된 범위가 다릅니다.")
 
             try:
+                remember(ids=dict(conversation_id=cid, request_id=rid), user_request=turn.question)
                 answer = await generate_advice(
                     runtime,
                     turn.question,
@@ -92,9 +94,7 @@ async def process_recommendation(
                 turn.failure_type = type(failure)
                 turn.ui_action = None
                 log_event("recommendation.processing_failed", level="ERROR", conversation_id=cid,
-                          request_id=rid, stage="analysis", error_type=type(error).__name__,
-                          cause_type=type(error.__cause__).__name__ if error.__cause__ else None,
-                          error_message=str(failure), **error_details(error))
+                          request_id=rid, stage="analysis", error=error)
                 raise type(failure)(turn.answer) from error
 
             turn.answer = answer

@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from services.chat.state import WorkFlowState
 from services.investigation.schemas import InvestigationState
-from services.errors import ConflictError, NotFoundError, ServiceError
+from services.errors import ConflictError, RequestCancelled, NotFoundError, ServiceError
 
 
 class ConversationNotFound(Exception):
@@ -84,7 +84,7 @@ class MemoryConversationRepository:
         if conversation is None:
             raise ConversationNotFound(conversation_id)
         if request_id in conversation.cancelled_requests:
-            raise ConflictError("중지한 요청입니다. 새 요청으로 보내세요.")
+            raise RequestCancelled("중지한 요청입니다. 새 요청으로 보내세요.")
         if request_id in conversation.active_requests:
             raise ConflictError("같은 요청이 이미 처리 중입니다.")
 
@@ -94,7 +94,7 @@ class MemoryConversationRepository:
             yield
         except asyncio.CancelledError:
             if request_id in conversation.cancelled_requests:
-                raise ConflictError("사용자가 요청을 중지했습니다.") from None
+                raise RequestCancelled("사용자가 요청을 중지했습니다.") from None
             raise
         finally:
             conversation.active_requests.pop(request_id, None)

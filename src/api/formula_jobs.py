@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Request
 from api.sessions import Session
 from api.errors import validation_message
 
-from services.debug_log import job_event
+from services.debug_log import diagnostics, job_event
 from services.formula import service
 from services.formula.schemas import CreateFormulaJobRequest, FormulaApprovalRequest, FormulaPreview, FormulaCompletion, FormulaUnknownRequest, FormulaPreviewFailure
 
@@ -29,6 +29,7 @@ async def read_formula_job(formula_job_id: UUID, session: Session):
 
 
 @router.post("/{formula_job_id}/analyze")
+@diagnostics()
 async def analyze_formula_job(formula_job_id: UUID, request: Request, session: Session):
     job = service.find_formula_job(session.formula_jobs, formula_job_id)
     with job_event("formula.preview", job.source, "formula") as event:
@@ -60,7 +61,7 @@ async def complete_preview(formula_job_id: UUID, preview_id: UUID, payload: Form
     with job_event("formula.status", job.source, "formula", preview_id=str(preview_id), previous_status=job.status,
                    reported_status="APPLIED", replayed=job.status == "APPLIED") as event:
         result = service.complete_formula_job(formula_job_id, preview_id, payload, session.formula_jobs)
-        event.update(status=job.status, result_column_ids=payload.result_column_ids)
+        event.update(status=job.status, result_column_count=len(payload.result_column_ids))
         return result
 
 
@@ -69,8 +70,7 @@ async def unknown_preview(formula_job_id: UUID, preview_id: UUID, session: Sessi
                           payload: FormulaUnknownRequest | None = None):
     job = service.find_formula_job(session.formula_jobs, formula_job_id)
     with job_event("formula.status", job.source, "formula", preview_id=str(preview_id), previous_status=job.status,
-                   reported_status="UNKNOWN", replayed=job.status == "UNKNOWN",
-                   client_error=payload.error_message if payload else None) as event:
+                   reported_status="UNKNOWN", replayed=job.status == "UNKNOWN") as event:
         result = service.mark_formula_unknown(formula_job_id, preview_id, session.formula_jobs)
         event["status"] = job.status
         return result
@@ -80,7 +80,7 @@ async def unknown_preview(formula_job_id: UUID, preview_id: UUID, session: Sessi
 async def failed_preview(formula_job_id: UUID, preview_id: UUID, payload: FormulaPreviewFailure, session: Session):
     job = service.find_formula_job(session.formula_jobs, formula_job_id)
     with job_event("formula.status", job.source, "formula", preview_id=str(preview_id), previous_status=job.status,
-                   reported_status="FAILED", client_error=payload.error_message) as event:
+                   reported_status="FAILED", replayed=job.status == "FAILED") as event:
         async with session.conversations.edit(str(job.source.conversation_id)):
             result = service.fail_formula_preview(formula_job_id, preview_id, payload.error_message, session.formula_jobs)
             event["status"] = job.status
@@ -91,7 +91,7 @@ async def failed_preview(formula_job_id: UUID, preview_id: UUID, payload: Formul
 async def not_applied_preview(formula_job_id: UUID, preview_id: UUID, payload: FormulaPreviewFailure, session: Session):
     job = service.find_formula_job(session.formula_jobs, formula_job_id)
     with job_event("formula.status", job.source, "formula", preview_id=str(preview_id), previous_status=job.status,
-                   reported_status="NOT_APPLIED", client_error=payload.error_message) as event:
+                   reported_status="NOT_APPLIED") as event:
         async with session.conversations.edit(str(job.source.conversation_id)):
             result = service.formula_not_applied(formula_job_id, preview_id, payload.error_message, session.formula_jobs)
             event["status"] = job.status

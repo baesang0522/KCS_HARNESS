@@ -27,6 +27,10 @@ class ConflictError(ServiceError):
     pass
 
 
+class RequestCancelled(ConflictError):
+    pass
+
+
 class ModelProcessingError(ServiceError):
     pass
 
