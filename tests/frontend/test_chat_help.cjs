@@ -242,6 +242,37 @@ test('page bootstrap wires chat and formula callbacks before initialization', as
     await home.emit('click');
     assert.equal(newCalls,3);assert.equal(opened,oldOpened);
 
+    const request = h.window.apiClient.requestJson;
+    const pending = [];
+    for (const [kind, status] of [['operation', 'UNKNOWN'], ['formula', 'APPLYING']]) {
+        const job = {kind, status, job_id: kind + '-job', conversation_id: workspaceOptions.getConversationId()};
+        pending.push(job);
+        const recoveryCalls = [];
+        h.window.apiClient.requestJson = async url => {
+            if (!url.startsWith('/write-recovery')) return request(url);
+            recoveryCalls.push(url);
+            return url.includes('/check?') ? {...job, checks: []} : pending;
+        };
+        await home.emit('click');
+        const conversation = h.document.getElementById('conversation');
+        assert.equal(h.document.getElementById('welcome-content').hidden, false);
+        assert.equal(conversation.hidden, true);
+        assert.equal(opened, oldOpened);
+        h.document.getElementById('message').value = '쓰기 결과 확인';
+        await h.document.getElementById('composer').emit('submit');
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(conversation.hidden, false);
+        assert.ok(conversation.textContent.includes(job.job_id));
+        await conversation.querySelectorAll('button').find(b => b.textContent === '현재 값 대조' && b.parentNode.textContent.includes(job.job_id)).emit('click');
+        assert.deepEqual(recoveryCalls, [
+            '/write-recovery?conversation_id=' + workspaceOptions.getConversationId() + '&all_workspaces=true' +
+                (kind === 'formula' ? '&job_id=operation-job' : ''),
+            '/write-recovery/' + kind + '/' + job.job_id + '/check?conversation_id=' + job.conversation_id
+        ]);
+        assert.match(conversation.textContent, /후속 쓰기는 중단/);
+    }
+    h.window.apiClient.requestJson = request;
+
     stub.referenceTarget=()=>({workspace_id:'work',task_type:'investigation'});
     await workspaceOptions.onWorkspaceReady(stub.referenceTarget());
     assert.equal(button.textContent,'열 추가');
@@ -280,11 +311,19 @@ test('all application scripts load in HTML order and the real controllers initia
     const home = h.document.getElementById('new-task');
     const input = h.document.getElementById('message');
     const before = requests.length;
+    input.value = '작성 중인 초안';
+    input.focus();
     for (const target of [home, home.querySelector('svg')]) {
+        let cancelled = false;
+        await home.emit('mousedown', {target, button: 2, preventDefault() { cancelled = true; }});
+        assert.equal(cancelled, true);
         let prevented = false;
         await home.emit('contextmenu', {target, preventDefault() { prevented = true; }});
         assert.equal(prevented, true);
     }
+    assert.equal(input.value, '작성 중인 초안');
+    await home.emit('mousedown', {button: 0, preventDefault: () => assert.fail('left click blocked')});
+    await input.emit('mousedown', {button: 2, preventDefault: () => assert.fail('input focus blocked')});
     await input.emit('contextmenu', {preventDefault: () => assert.fail('input menu blocked')});
     assert.equal(requests.length, before);
     assert.equal(h.document.getElementById('work-panel').hidden, false);
