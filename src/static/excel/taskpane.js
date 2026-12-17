@@ -22,9 +22,12 @@
         localCommand: localCommand,
         canStopTask: function () { return workspace && workspace.isProcessing(); },
         stopTask: function () { if (workspace) workspace.cancelPending(); },
-        onConversationChanged: async function (id) {
+        onConversationChanged: async function (id, source) {
             if (reviewPreprocess) reviewPreprocess.reset();
-            if (recovery) { recovery.reset(); await recovery.refresh(); }
+            if (recovery) {
+                recovery.reset();
+                if (source !== 'home') await recovery.refresh();
+            }
             await Promise.all([documents && documents.load(id), investigation && investigation.load(id), agent && agent.load(id)]);
         },
         onBusy: function (value) {
@@ -49,23 +52,28 @@
         messages.say(text);
         if (recovery && outcome) recovery.refresh();
     }
-    async function newTask() {
+    async function newTask(source) {
         if (chat.isBusy()) return;
         chat.setBusy(true);
         try {
             if (agent) await agent.pause();
-            await chat.newConversation();
-            await workspace.open();
+            await chat.newConversation(source);
+            if (source === 'command') await workspace.open();
         } finally { chat.setBusy(false); }
     }
-    document.getElementById('new-task').addEventListener('click', async function () {
-        try { await newTask(); }
+    var home = document.getElementById('new-task');
+    home.addEventListener('mousedown', function (event) {
+        if (event.button === 2) event.preventDefault();
+    });
+    home.addEventListener('contextmenu', function (event) { event.preventDefault(); });
+    home.addEventListener('click', async function () {
+        try { await newTask('home'); }
         catch (error) { document.getElementById('notice').textContent = error.message; }
     });
     async function localCommand(text) {
         if (await messages.command(text, !!formula.pendingQuestion())) return true;
         if (/^(새 조사|새 조사 시작)[.!]?$/.test(text)) {
-            await newTask(); return true;
+            await newTask('command'); return true;
         }
         if (/^(PDF\s*)?수정 내용 반영[.!]?$/i.test(text)) {
             messages.reset(); workspace.cancelPending(); formula.dismiss();
