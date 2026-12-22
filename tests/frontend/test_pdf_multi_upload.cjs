@@ -601,3 +601,58 @@ test('activation and verification both failing cannot report a ready sheet',asyn
  assert.equal(await h.investigation.extract(doc.document_id,doc.filename),true);
  assert.equal(h.excel.sheets.length,1);assert.equal(h.calls.filter(c=>c.url.includes('/extractions/')).length,1);
 });
+
+test('stopping a lost upload lookup ignores the late list and stops the queue',async()=>{
+ const h=await setup(),original=h.api.requestJson;
+ let release,entered,signal;
+ const started=new Promise(resolve=>entered=resolve);
+ h.api.requestJson=async(url,opts)=>{
+  const result=await original(url,opts);
+  if(url.includes('/documents/'))throw Error('응답 유실');
+  if(url.endsWith('/documents')&&!release){
+   signal=opts?.signal;entered();await new Promise(resolve=>release=resolve);
+  }
+  return result;
+ };
+ const pending=h.upload('첫째.pdf','둘째.pdf');
+ await started;await h.node('composer').emit('submit');release();await pending;
+ assert.equal(h.calls.filter(c=>c.url.includes('/documents/')).length,1);
+ assert.equal(h.calls.filter(c=>c.url.endsWith('/cancel')).length,1);
+ assert.equal(h.calls.filter(c=>c.url.includes('/extractions/')).length,0);
+ assert.equal(signal.aborted,true);
+ assert.equal(h.documents.items().length,0);assert.equal(h.node('documents-list').children.length,0);
+ assert.match(h.node('documents-status').textContent,/중지했어요/);
+ assert.equal(h.node('notice').textContent,'');assert.equal(h.chat.isBusy(),false);
+});
+
+for(const saved of [true,false]) test('reopening the drawer resolves unknown upload storage: '+saved,async()=>{
+ const h=await setup(true),original=h.api.requestJson;
+ let did,lookups=0,posts=0;
+ h.api.requestJson=async(url,opts)=>{
+  if(url.includes('/documents/')){
+   posts++;did=url.split('/documents/')[1].split('?')[0];
+   if(saved)await original(url,opts);
+   throw Error('응답 유실');
+  }
+  if(url.endsWith('/documents')&&++lookups<=2)throw Error('목록 조회 실패');
+  return original(url,opts);
+ };
+ await h.upload('거래처.pdf');
+ const reopen=async()=>{await h.node('documents-close').emit('click');await h.node('documents-toggle').emit('click');};
+ const status=h.node('documents-status');
+ const first=status.textContent;await reopen();const retry=status.textContent;
+ assert.equal(h.documents.items().length,0);assert.equal(h.chat.isBusy(),false);
+ await reopen();assert.equal(lookups,3);
+ assert.match(first,/저장 여부.*추출내용/);assert.match(retry,/저장 여부.*추출내용/);
+ if(saved){
+  assert.equal(h.documents.items()[0].document_id,did);
+  assert.match(status.textContent,/저장된 첨부.*추출 재시도/);
+  h.chatReply={answer:'추출할게.',ui_action:{type:'document_action',action:'extract',document_id:did}};
+  h.node('message').value='거래처.pdf 추출 재시도';await h.chat.sendMessage();
+  assert.equal(h.investigation.info(did).ready,true);
+ }else{
+  assert.match(status.textContent,/첨부되지.*다시 첨부/);assert.equal(h.documents.items().length,0);
+ }
+ assert.equal(posts,1);assert.equal(h.excel.sheets.length,Number(saved));
+ assert.equal(h.calls.filter(c=>c.url.includes('/extractions/')).length,Number(saved));
+});

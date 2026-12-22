@@ -307,7 +307,7 @@
         requireExcel();
         return Excel.run(async function (context) {
             var meta = await metadata(context, cid, did);
-            if (!meta) return null;
+            if (!meta || !meta.entries.length) return null;
             var rows = [];
             for (var entry of meta.entries) {
                 var snapshot = await tableSnapshot(context, entry);

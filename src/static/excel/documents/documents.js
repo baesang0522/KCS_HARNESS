@@ -7,6 +7,9 @@
         var picker = document.getElementById('document-add'), toggle = document.getElementById('documents-toggle');
         var composer = document.getElementById('composer');
         var applyReview = document.getElementById('documents-apply');
+        var unverified = new Map();
+        var retryHint = ' 저장 여부를 확인하지 못했어요. 추출내용을 닫았다 다시 열어 확인해 주세요.';
+        var missingHint = ' 첨부되지 않았어요. 파일을 확인하고 다시 첨부해 주세요.';
         function base() { return '/conversations/' + encodeURIComponent(cid) + '/documents'; }
         function endpoint(id) { return base() + '/' + encodeURIComponent(id); }
         function node(tag, text) { var element = document.createElement(tag); if (text !== undefined) element.textContent = text; return element; }
@@ -43,13 +46,14 @@
             });
             updateControls();
         }
-        async function refresh() {
-            var expected = version, result = await api.requestJson(base());
+        async function refresh(run) {
+            var expected = version, result = await api.requestJson(base(), run && {signal: run.controller.signal});
+            if (run) options.checkRequest(run);
             if (expected !== version) return;
             items = result.documents; render();
         }
         async function load(id) {
-            version++; cid = id; items = [];
+            version++; cid = id; items = []; unverified.clear();
             status.textContent = ''; show(false); render();
             try { await refresh(); } catch (error) { status.textContent = error.message; show(true); }
         }
@@ -72,26 +76,28 @@
                 if (expected !== version) return;
                 items.push(result); render(); uploaded = true;
             } catch (error) {
-                if (expected === version) {
-                    if (run.cancelled || error.name === 'AbortError') { await options.reportStop(run); status.textContent = 'PDF 읽기를 중지했어요.'; }
-                    else {
-                        var stored = null;
-                        if (reading) {
-                            try {
-                                await refresh();
-                                var attachment = items.find(function (item) { return item.document_id === documentId; });
-                                stored = !!attachment;
-                                if (attachment) attachment.readWarning = 'PDF 읽기 응답 오류 후 저장된 첨부를 확인했어요.';
-                            } catch (lookupError) { stored = null; }
-                        }
-                        if (expected !== version || run.cancelled) return;
-                        uploaded = stored === true;
-                        console.info('pdf.upload', {conversation_id: cid, document_id: documentId, request_id: documentId,
-                            stage: reading ? 'read' : 'prepare', saved: stored, error_type: error.name, code: error.code || error.status});
-                        status.textContent = file.name + (reading ? ' · PDF 읽기·저장 응답 오류 · ' : ' · 첨부 준비 실패 · ') + error.message +
-                            (uploaded ? ' 저장된 첨부를 확인했어요.' : stored === null ? ' 저장 여부를 확인하지 못했어요. 첨부 목록을 다시 확인해 주세요.' : ' 첨부되지 않았어요. 파일을 확인하고 다시 첨부해 주세요.');
+                if (expected !== version) return false;
+                var stored = null;
+                if (reading && !run.cancelled && error.name !== 'AbortError') {
+                    try {
+                        await refresh(run);
+                        if (expected !== version) return false;
+                        var attachment = items.find(function (item) { return item.document_id === documentId; });
+                        stored = !!attachment;
+                        if (attachment) attachment.readWarning = 'PDF 읽기 응답 오류 후 저장된 첨부를 확인했어요.';
+                    } catch (lookupError) {
+                        if (expected !== version) return false;
+                        if (!run.cancelled) unverified.set(documentId, file.name);
                     }
                 }
+                if (run.cancelled || error.name === 'AbortError') {
+                    await options.reportStop(run); status.textContent = 'PDF 읽기를 중지했어요.'; return false;
+                }
+                uploaded = stored === true;
+                console.info('pdf.upload', {conversation_id: cid, document_id: documentId, request_id: documentId,
+                    stage: reading ? 'read' : 'prepare', saved: stored, error_type: error.name, code: error.code || error.status});
+                status.textContent = file.name + (reading ? ' · PDF 읽기·저장 응답 오류 · ' : ' · 첨부 준비 실패 · ') + error.message +
+                    (!reading ? '' : uploaded ? ' 저장된 첨부를 확인했어요.' : stored === null ? retryHint : missingHint);
             } finally { input.value = ''; options.endRequest(run); options.setBusy(false); updateControls(); }
             if (uploaded && expected === version && options.readConditions) return options.readConditions(documentId, file.name);
             return uploaded && expected === version;
@@ -101,7 +107,7 @@
             var expected = version;
             for (var file of Array.from(files || [])) {
                 if (expected !== version) return;
-                if (await upload(file) === false) return;
+                if (!await upload(file)) return;
             }
         }
         picker.addEventListener('click', function () { if (!options.isBusy() && cid) input.click(); });
@@ -120,7 +126,25 @@
             if (options.isBusy()) { show(true); status.textContent = '진행 중인 작업이 끝나면 PDF를 놓아 주세요.'; return; }
             return uploadFiles(event.dataTransfer && event.dataTransfer.files);
         });
-        toggle.addEventListener('click', function () { show(panel.hidden); });
+        toggle.addEventListener('click', async function () {
+            show(panel.hidden);
+            if (panel.hidden || !unverified.size || options.isBusy()) return;
+            var expected = version, run = options.beginRequest();
+            options.setBusy(true);
+            try {
+                await refresh(run);
+                if (expected !== version) return;
+                status.textContent = Array.from(unverified, function ([id, name]) {
+                    return name + (items.some(function (item) { return item.document_id === id; })
+                        ? ' · 저장된 첨부를 확인했어요. 채팅으로 이 PDF의 추출 재시도를 요청하세요.' : missingHint);
+                }).join(' ');
+                unverified.clear();
+            } catch (error) {
+                if (expected !== version) return;
+                if (run.cancelled) { await options.reportStop(run); status.textContent = '첨부 목록 조회를 중지했어요.'; }
+                else status.textContent = Array.from(unverified.values()).join(', ') + ' · ' + error.message + retryHint;
+            } finally { options.endRequest(run); options.setBusy(false); }
+        });
         function close() { show(false); toggle.focus({preventScroll: true}); }
         document.getElementById('documents-close').addEventListener('click', close);
         function escape(event) { if (event.key === 'Escape' && !panel.hidden) { event.preventDefault(); close(); } }
