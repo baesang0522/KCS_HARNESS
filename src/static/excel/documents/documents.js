@@ -34,8 +34,10 @@
                 row.appendChild(node('p', item.page_count + '쪽 · ' + stage));
                 if (item.unreadable_pages.length) row.appendChild(node('p', '텍스트 없음: ' + item.unreadable_pages.join(', ') + '쪽'));
                 info.warnings.forEach(function (warning) { row.appendChild(node('p', warning)); });
+                if (item.readWarning) row.appendChild(node('p', item.readWarning));
                 if (info.failure) row.appendChild(node('p', info.failure));
                 if (info.ready) row.appendChild(node('p', '검토 시트에서 수정한 뒤 아래 ‘수정 내용 반영’을 누르세요.'));
+                else if (!info.processing && info.extracted) row.appendChild(node('p', '저장된 결과로 검토 시트를 연결하려면 채팅으로 이 PDF의 검토 시트 재시도를 요청하세요.'));
                 else if (info.failed) row.appendChild(node('p', '채팅으로 이 PDF의 추출 재시도를 요청하세요.'));
                 list.appendChild(row);
             });
@@ -56,13 +58,14 @@
             show(true);
             if (!/\.pdf$/i.test(file.name)) { status.textContent = 'PDF 파일만 첨부할 수 있어요.'; return false; }
             if (file.size > 25 * 1024 * 1024) { status.textContent = 'PDF는 25MB 이하로 첨부해 주세요.'; return false; }
-            var expected = version, documentId = api.newRequestId(), run = options.beginRequest(), url = endpoint(documentId), uploaded = false;
+            var expected = version, documentId = api.newRequestId(), run = options.beginRequest(), url = endpoint(documentId), uploaded = false, reading = false;
             run.request = {conversation_id: cid, request_id: documentId}; options.setBusy(true);
             status.textContent = file.name + ' · PDF 본문 읽는 중…';
             try {
                 if (options.beforeUpload) await options.beforeUpload();
                 options.checkRequest(run);
                 if (expected !== version) return;
+                reading = true;
                 var result = await api.requestJson(url + '?filename=' + encodeURIComponent(file.name), {
                     method: 'POST', headers: {'Content-Type': 'application/pdf'}, body: file, signal: run.controller.signal});
                 options.checkRequest(run);
@@ -71,7 +74,23 @@
             } catch (error) {
                 if (expected === version) {
                     if (run.cancelled || error.name === 'AbortError') { await options.reportStop(run); status.textContent = 'PDF 읽기를 중지했어요.'; }
-                    else status.textContent = error.message;
+                    else {
+                        var stored = null;
+                        if (reading) {
+                            try {
+                                await refresh();
+                                var attachment = items.find(function (item) { return item.document_id === documentId; });
+                                stored = !!attachment;
+                                if (attachment) attachment.readWarning = 'PDF 읽기 응답 오류 후 저장된 첨부를 확인했어요.';
+                            } catch (lookupError) { stored = null; }
+                        }
+                        if (expected !== version || run.cancelled) return;
+                        uploaded = stored === true;
+                        console.info('pdf.upload', {conversation_id: cid, document_id: documentId, request_id: documentId,
+                            stage: reading ? 'read' : 'prepare', saved: stored, error_type: error.name, code: error.code || error.status});
+                        status.textContent = file.name + (reading ? ' · PDF 읽기·저장 응답 오류 · ' : ' · 첨부 준비 실패 · ') + error.message +
+                            (uploaded ? ' 저장된 첨부를 확인했어요.' : stored === null ? ' 저장 여부를 확인하지 못했어요. 첨부 목록을 다시 확인해 주세요.' : ' 첨부되지 않았어요. 파일을 확인하고 다시 첨부해 주세요.');
+                    }
                 }
             } finally { input.value = ''; options.endRequest(run); options.setBusy(false); updateControls(); }
             if (uploaded && expected === version && options.readConditions) return options.readConditions(documentId, file.name);

@@ -1,7 +1,7 @@
 "use strict";
 (function () {
     window.createInvestigationController = function (options) {
-        var cid = null, state = null, version = 0, binding = null, readySheets = new Set(), extracting = new Set(), failed = new Map();
+        var cid = null, state = null, version = 0, binding = null, readySheets = new Set(), extracting = new Set(), notices = new Map();
         var sheet = options.sheet || window.investigationSheet;
         function endpoint() { return '/conversations/' + encodeURIComponent(cid) + '/investigation'; }
         function status(text) { document.getElementById('documents-status').textContent = text; if (options.messages) options.messages.say(text); }
@@ -46,7 +46,7 @@
             return {ready: ready, issue: issue};
         }
         async function load(id) {
-            version++; cid = id; state = null; binding = null; readySheets = new Set(); extracting = new Set(); failed = new Map();
+            version++; cid = id; state = null; binding = null; readySheets = new Set(); extracting = new Set(); notices = new Map();
             var expected = version;
             try {
                 await refresh();
@@ -54,7 +54,7 @@
                     var check = await reviewReadiness(id, did, state.reviews[did]);
                     if (expected !== version) return;
                     if (check.ready) readySheets.add(did);
-                    else if (check.issue) failed.set(did, check.issue);
+                    else if (check.issue) notices.set(did, check.issue);
                 }
                 render();
             } catch (error) { if (expected === version) status(error.message); }
@@ -89,33 +89,75 @@
         async function extract(documentId, filename) {
             if (options.isBusy() || !cid) return;
             var expected = version, run = options.beginRequest(), url = endpoint();
-            extracting.add(documentId); failed.delete(documentId);
+            var stage = 'prepare', saved = null, linked = null, warning = '', reused = false, requestId;
+            var labels = {prepare: '조사 상태 확인', extract: '서버 추출·저장', write: 'Excel 작성',
+                link: 'Excel 연결 확인', save: 'Excel 연결 저장', activate: 'Excel 시트 활성화'};
+            function trace(error) {
+                var cause = error && (error.cause || error);
+                console.info('pdf.review', {conversation_id: cid, document_id: documentId, request_id: requestId || documentId,
+                    stage: stage, kind: error && error.kind, saved: saved, reused: reused, linked: linked,
+                    error_type: cause && cause.name, code: cause && (cause.code || cause.status)});
+            }
+            extracting.add(documentId); notices.delete(documentId);
             options.setBusy(true); show(); render();
             try {
                 await prepare(run); options.checkRequest(run);
                 if (expected !== version) return;
-                if (!Object.prototype.hasOwnProperty.call(state.document_notes, documentId)) {
-                    var requestId = options.api.newRequestId();
+                saved = reused = Object.prototype.hasOwnProperty.call(state.document_notes, documentId);
+                if (!saved) {
+                    stage = 'extract';
+                    requestId = options.api.newRequestId();
                     run.request = {conversation_id: cid, request_id: requestId};
                     status(filename + ' · AI가 회사·품목과 근거를 정리하고 있어요…');
-                    var result = await options.api.requestJson(url + '/extractions/' + requestId, {
-                        method: 'POST', headers: {'Content-Type': 'application/json'},
-                        body: JSON.stringify({document_id: documentId, revision: state.revision}), signal: run.controller.signal});
-                    options.checkRequest(run);
-                    if (expected !== version) return;
-                    state = result; render();
+                    try {
+                        var result = await options.api.requestJson(url + '/extractions/' + requestId, {
+                            method: 'POST', headers: {'Content-Type': 'application/json'},
+                            body: JSON.stringify({document_id: documentId, revision: state.revision}), signal: run.controller.signal});
+                        options.checkRequest(run);
+                        if (expected !== version) return;
+                        state = result; render();
+                        saved = Object.prototype.hasOwnProperty.call(state.document_notes, documentId);
+                        if (!saved) throw new Error('추출 결과가 응답에 없어요.');
+                    } catch (error) {
+                        if (expected !== version || run.cancelled || error.name === 'AbortError') throw error;
+                        saved = null;
+                        try { await refresh(run); }
+                        catch (lookupError) { options.checkRequest(run); throw error; }
+                        saved = Object.prototype.hasOwnProperty.call(state.document_notes, documentId);
+                        if (!saved) throw error;
+                        reused = true;
+                        trace(error);
+                        warning = '서버 추출 응답 오류 후 저장된 결과를 확인했어요. ';
+                    }
                 }
                 options.checkRequest(run);
                 // Excel 작성 중에는 중지 버튼 대신 완료/실패를 기다린다. 사용자 수정 시트는 재작성하지 않는다.
                 options.endRequest(run); options.setBusy(true);
-                var ensured = await sheet.ensure(cid, documentId, filename, state.reviews[documentId] || []);
+                stage = 'write';
+                var rows = state.reviews[documentId] || [];
+                try {
+                    var ensured = await sheet.ensure(cid, documentId, filename, rows);
+                } catch (error) {
+                    stage = error.stage || stage;
+                    if (expected !== version || (stage !== 'save' && stage !== 'activate')) throw error;
+                    var check;
+                    try { check = await reviewReadiness(cid, documentId, rows); }
+                    catch (lookupError) { throw error; }
+                    if (expected !== version) return;
+                    linked = check.ready;
+                    if (!linked) throw error;
+                    trace(error);
+                    warning += labels[stage] + ' 오류 후 연결을 확인했어요. Excel 탭에서 직접 열어 주세요. ';
+                }
                 if (expected === version) {
                     readySheets.add(documentId);
+                    if (warning) notices.set(documentId, warning);
+                    if (!linked) { linked = true; trace(null); }
                     var restored = ensured && ensured.restored;
                     var message = restored && restored.length
                         ? '저장된 조건으로 ' + restored.join(', ') + ' 검토 시트를 복구했어요. 사라진 시트에서 저장하지 않은 수정값은 돌아오지 않아요.'
                         : '검토 시트가 준비됐어요.';
-                    status(filename + ' · ' + message + ' Excel 시트 탭에서 확인·수정한 뒤 ‘수정 내용 반영’을 눌러 주세요.');
+                    status(filename + ' · ' + warning + message + ' Excel 시트 탭에서 확인·수정한 뒤 ‘수정 내용 반영’을 눌러 주세요.');
                 }
                 return true;
             } catch (error) {
@@ -123,8 +165,12 @@
                     if (run.cancelled || error.name === 'AbortError') { await options.reportStop(run); status('추출을 중지했어요. 첨부한 PDF는 유지돼요.'); }
                     else {
                         readySheets.delete(documentId);
-                        failed.set(documentId, error.message);
-                        status(filename + ' · ' + error.message);
+                        trace(error);
+                        var detail = warning + labels[stage] + ' 실패 · ' + (saved === null ? '저장 여부를 확인하지 못했어요. '
+                            : saved ? '서버 추출 결과는 보존됐어요. ' : '저장된 추출 결과가 없어요. ') + error.message;
+                        if (stage === 'activate' || stage === 'save') detail += ' 시트 연결을 확인하지 못했어요.';
+                        notices.set(documentId, detail);
+                        status(filename + ' · ' + detail);
                     }
                 }
                 return false;
@@ -137,7 +183,7 @@
             try {
                 await prepare();
                 var check = await reviewReadiness(conversationId, documentId, state.reviews[documentId] || []);
-                if (!check.ready) throw new Error(check.issue || '검토 시트 작성이 완료되지 않았어요. 해당 PDF의 추출 재시도를 요청해 주세요. 기존 시트의 수정 내용은 유지돼요.');
+                if (!check.ready) throw new Error(check.issue || '검토 시트 작성이 완료되지 않았어요. 해당 PDF의 검토 시트 재시도를 요청해 주세요. 기존 시트의 수정 내용은 유지돼요.');
                 var draft = await sheet.read(conversationId, documentId);
                 if (!draft) throw new Error('먼저 검토 시트를 열어 주세요.');
                 if (approvedDraft && sheet.canonical(draft.rows) !== sheet.canonical(approvedDraft.rows)) throw new Error('확인 이후 검토 시트가 바뀌었어요. 수정 반영을 다시 요청하세요.');
@@ -196,17 +242,17 @@
                     var name = names.get(id) || id;
                     if (!draft) {
                         readySheets.delete(id);
-                        if (check.issue) failed.set(id, check.issue);
+                        if (check.issue) notices.set(id, check.issue);
                         skipped.push(name + ' (' + (extracted ? '검토 시트 작성 미완료' : 'PDF 추출 미완료') + ')' + (check.issue ? ' · ' + check.issue : ''));
                         continue;
                     }
-                    readySheets.add(id); failed.delete(id);
+                    readySheets.add(id); notices.delete(id);
                     var current = state.reviews[id] || [];
                     var changed = sheet.canonical(draft.rows) !== sheet.canonical(current) || sheet.canonical(draft.baseline) !== sheet.canonical(current);
                     var pending = state.conditions.some(function (condition) { return condition.source_document_id === id && condition.status !== 'confirmed'; });
                     drafts.push({id: id, name: name, draft: draft, changed: changed, pending: pending});
                 }
-                var exclusion = skipped.length ? '\n반영 제외: ' + skipped.join(', ') + '. 채팅으로 해당 첨부의 추출 재시도를 요청해 주세요.' : '';
+                var exclusion = skipped.length ? '\n반영 제외: ' + skipped.join(', ') + '. 채팅으로 해당 첨부의 미완료 작업 재시도를 요청해 주세요.' : '';
                 if (!drafts.length) throw new Error('반영할 검토 시트가 없어요.' + exclusion);
                 var changedDrafts = drafts.filter(function (item) { return item.changed; });
                 drafts = changedDrafts.length ? changedDrafts : drafts.filter(function (item) { return item.pending; });
@@ -238,9 +284,10 @@
             }
         }
         function info(did) {
-            return state ? {ready: Object.prototype.hasOwnProperty.call(state.document_notes, did) && readySheets.has(did),
-                processing: extracting.has(did), failed: failed.has(did), failure: failed.get(did), extracted: Object.prototype.hasOwnProperty.call(state.document_notes, did),
-                count: (state.reviews[did] || []).length, warnings: state.document_notes[did] || []} : {ready: false, count: 0, warnings: []};
+            var extracted = !!state && Object.prototype.hasOwnProperty.call(state.document_notes, did);
+            return {ready: extracted && readySheets.has(did),
+                processing: extracting.has(did), failed: notices.has(did) && !readySheets.has(did), failure: notices.get(did), extracted: extracted,
+                count: extracted ? (state.reviews[did] || []).length : 0, warnings: extracted ? state.document_notes[did] : []};
         }
         async function conditionVersions() {
             if (!cid) return null;

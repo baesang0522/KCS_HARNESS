@@ -103,7 +103,7 @@ test('upload errors stay visible and do not create a ready attachment', async ()
         return original(url, options);
     };
     await h.upload();
-    assert.match(h.node('documents-status').textContent, /암호/);
+    assert.match(h.node('documents-status').textContent, /기준.pdf.*PDF 읽기.*암호.*첨부되지.*다시 첨부/);
     assert.equal(h.node('documents-list').children.length, 0);
     assert.equal(h.node('document-add').disabled, false);
 });

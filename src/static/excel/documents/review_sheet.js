@@ -123,12 +123,19 @@
         requireExcel();
         return Excel.run(async function (context) {
             var meta = await storedMetadata(context, cid, did), upgraded = false;
-            if (!meta || !meta.entries.length || ambiguousLinks(meta.entries)) return false;
-            if (meta.pending_repair) {
-                var repairIssue = onIssue && await pendingRepairIssue(context, meta.pending_repair);
-                if (repairIssue) onIssue(repairIssue);
+            if (!meta) return false;
+            if (ambiguousLinks(meta.entries)) {
+                if (onIssue) onIssue('검토 종류나 시트·표 ID가 중복됐어요. 원래 연결을 복원해 주세요.');
                 return false;
             }
+            if (meta.pending_repair) {
+                var repairIssue = meta.pending_repair.table_name
+                    ? (await initialLink(context, meta.pending_repair)).error
+                    : await pendingRepairIssue(context, meta.pending_repair);
+                if (repairIssue && onIssue) onIssue(repairIssue);
+                return false;
+            }
+            if (!meta.entries.length) return false;
             var incomplete = false, issue;
             for (var entry of meta.entries) {
                 var link = await reviewLink(context, entry);
@@ -153,6 +160,27 @@
         var sheets = context.workbook.worksheets;
         sheets.load('items/id'); await context.sync();
         return sheets.items.map(function (sheet) { return sheet.id; });
+    }
+    function createdEntry(kind, sheet, table) {
+        return {kind: kind, worksheet_id: sheet.id, table_id: String(table.id),
+            column_ids: table.columns.items.slice().sort(function (a, b) { return a.index - b.index; }).map(function (column) { return String(column.id); }), legacy: false};
+    }
+    async function initialLink(context, pending) {
+        var table = context.workbook.tables.getItemOrNullObject(pending.table_name);
+        table.load('id,name');
+        var ids = await worksheetIds(context);
+        var conflict = {error: kindNames[pending.kind] + ' 검토 시트의 원래 표와 열을 확인할 수 없어요. 수정값을 보관하고 원래 표와 열 또는 작성 전 통합문서 버전을 복원한 뒤 다시 시도해 주세요.'};
+        if (table.isNullObject) {
+            var remains = pending.worksheet_id ? ids.includes(pending.worksheet_id)
+                : ids.some(function (id) { return !pending.prior_worksheet_ids.includes(id); });
+            return remains ? conflict : {};
+        }
+        var sheet = table.worksheet, header = table.getHeaderRowRange();
+        sheet.load('id'); header.load('values'); table.columns.load('items/id,items/index');
+        await context.sync();
+        if (table.name !== pending.table_name || sheet.id !== pending.worksheet_id ||
+            JSON.stringify(header.values[0]) !== JSON.stringify(headers[pending.kind])) return conflict;
+        return {entry: createdEntry(pending.kind, sheet, table)};
     }
     async function pendingRepairIssue(context, pending) {
         var message = kindNames[pending.kind] + ' 검토 시트 복구 연결이 미완료예요. ';
@@ -183,50 +211,63 @@
         }
     }
     async function ensure(cid, did, filename, rows) {
+        var stage = 'link', kind;
         requireExcel();
         return Excel.run(async function (context) {
             var saved = await storedMetadata(context, cid, did), meta = saved || {entries: [], baseline: rows, original_rows: rows};
             if (saved && canonical(meta.baseline) !== canonical(rows)) throw new Error('기존 검토 시트와 저장된 조건이 달라요. 시트의 수정 내용부터 확인하세요.');
             if (ambiguousLinks(meta.entries)) throw new Error('검토 종류나 시트·표 ID가 중복되어 원래 연결을 확인할 수 없어요. 연결이 정상인 통합문서 버전을 사용해 주세요.');
             if (meta.pending_repair) {
-                var issue = await pendingRepairIssue(context, meta.pending_repair);
-                if (issue) throw new Error(issue);
+                var pending = meta.pending_repair;
+                kind = pending.kind;
+                if (pending.table_name) {
+                    var initial = await initialLink(context, pending);
+                    if (initial.error) throw new Error(initial.error);
+                    if (initial.entry) {
+                        meta.entries.push(initial.entry);
+                        if (ambiguousLinks(meta.entries)) throw new Error('검토 시트 연결이 중복됐어요. 원래 연결을 복원해 주세요.');
+                    }
+                } else {
+                    var issue = await pendingRepairIssue(context, pending);
+                    if (issue) throw new Error(issue);
+                }
+                stage = 'save';
                 delete meta.pending_repair;
                 context.workbook.settings.add(key(cid, did), meta); await context.sync();
             }
+            stage = 'link';
             var kinds = Array.from(new Set(rows.map(function (row) { return row.target.kind; })));
             var missing = new Map(), upgraded = false, restored = [];
             for (var [index, entry] of meta.entries.entries()) {
+                kind = entry.kind;
                 try {
                     var link = await reviewLink(context, entry);
                     if (link.error) throw new Error(link.error);
                     if (link.missing) { missing.set(entry.kind, index); continue; }
                     if (await validateColumns(context, link.table, entry)) upgraded = true;
                 } catch (error) {
-                    throw new Error(kindNames[entry.kind] + ' 검토 연결을 확인하지 못했어요. ' + error.message);
+                    throw new Error(kindNames[entry.kind] + ' 검토 연결을 확인하지 못했어요. ' + error.message, {cause: error});
                 }
             }
             missing.forEach(function (_, kind) { if (!kinds.includes(kind)) kinds.push(kind); });
             if (!kinds.length && !meta.entries.length) kinds.push('other');
             if (upgraded) { context.workbook.settings.add(key(cid, did), meta); await context.sync(); }
-            for (var kind of kinds) {
+            for (kind of kinds) {
                 var replacement = missing.has(kind);
                 if (!replacement && meta.entries.some(function (entry) { return entry.kind === kind; })) continue;
+                stage = 'write';
                 var name = await availableSheetName(context, filename, kind);
                 var data = meta.baseline.filter(function (row) { return row.target.kind === kind; }).map(values);
                 if (!data.length) data = [headers[kind].map(function () { return ''; })];
                 try {
-                    if (replacement) {
-                        // 시트 추가 응답이 유실되면 추가 전 ID 목록으로 미완료 시트의 존재를 검사한다.
-                        meta.pending_repair = {kind: kind, name: name, prior_worksheet_ids: await worksheetIds(context)};
-                        context.workbook.settings.add(key(cid, did), meta); await context.sync();
-                    }
+                    // 최초 작성 응답이 유실돼도 미리 기록한 고유 표 이름으로 생성물을 찾는다.
+                    meta.pending_repair = {kind: kind, name: name, prior_worksheet_ids: await worksheetIds(context)};
+                    if (!replacement) meta.pending_repair.table_name = 'KCS_Review_' + window.apiClient.newRequestId().replace(/-/g, '');
+                    context.workbook.settings.add(key(cid, did), meta); await context.sync();
                     var sheet = context.workbook.worksheets.add(name);
-                    if (replacement) {
-                        sheet.load('id'); await context.sync();
-                        meta.pending_repair.worksheet_id = sheet.id;
-                        context.workbook.settings.add(key(cid, did), meta);
-                    }
+                    sheet.load('id'); await context.sync();
+                    meta.pending_repair.worksheet_id = sheet.id;
+                    context.workbook.settings.add(key(cid, did), meta);
                     sheet.getRange('A1').numberFormat = [['@']];
                     sheet.getRange('A1').values = [["'" + filename]];
                     sheet.getRange('A2').values = [['표 안에서 수정·추가·행 삭제 후 추가 기능의 수정 내용 반영을 누르세요.']];
@@ -234,27 +275,32 @@
                     range.numberFormat = grid.map(function (row) { return row.map(function () { return '@'; }); });
                     range.values = grid.map(function (row) { return row.map(function (value) { return value ? "'" + value : ''; }); });
                     var table = sheet.tables.add(range, true);
+                    if (!replacement) table.name = meta.pending_repair.table_name;
                     sheet.load('id,name'); table.load('id'); table.columns.load('items/id,items/index');
                     range.format.columnWidth = 120; range.format.wrapText = true;
                     sheet.getRange(kind === 'item' ? 'D:D' : 'B:B').format.columnWidth = 280;
                     sheet.freezePanes.freezeRows(4);
                     await context.sync();
-                    var created = {kind: kind, worksheet_id: sheet.id, table_id: String(table.id),
-                        column_ids: table.columns.items.slice().sort(function (a, b) { return a.index - b.index; }).map(function (column) { return String(column.id); }), legacy: false};
+                    stage = 'save';
+                    var created = createdEntry(kind, sheet, table);
                     if (replacement) meta.entries[missing.get(kind)] = created;
                     else meta.entries.push(created);
                     delete meta.pending_repair;
                     context.workbook.settings.add(key(cid, did), meta); await context.sync();
                     if (replacement) restored.push(kindNames[kind]);
                 } catch (error) {
-                    throw new Error(kindNames[kind] + ' 검토 시트 작성이 완료되지 않았어요. ‘' + name + '’ 시트가 남아 있을 수 있어요. Excel에서 시트와 연결 상태를 확인한 뒤 다시 시도해 주세요. ' + error.message);
+                    if (stage === 'save') throw error;
+                    throw new Error(kindNames[kind] + ' 검토 시트 작성이 완료되지 않았어요. ‘' + name + '’ 시트가 남아 있을 수 있어요. Excel에서 시트와 연결 상태를 확인한 뒤 다시 시도해 주세요. ' + error.message, {cause: error});
                 }
             }
             if (meta.entries.length) {
+                stage = 'activate'; kind = meta.entries[0].kind;
                 context.workbook.worksheets.getItem(meta.entries[0].worksheet_id).activate();
                 await context.sync();
             }
             return Object.assign({restored: restored}, meta);
+        }).catch(function (error) {
+            throw Object.assign(new Error(error.message), {stage: stage, kind: kind, cause: error.cause || error});
         });
     }
     async function read(cid, did) {
