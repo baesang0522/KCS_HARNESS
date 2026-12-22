@@ -118,3 +118,38 @@ test('explicit reference or result input reaches PDF preview and apply without a
   assert(f.requests.some(r=>r.body.status==='APPLIED'));
  }
 });
+
+test('unfinished supplier creation does not block confirmed item matching',async()=>{
+ const f=await setup(['EDITED-70'],'reference'),{h,host}=f,cid='conversation';
+ const supplier={target:{kind:'supplier',group:'1',category:'제조사',company_name:'ACME'},source_pages:[1]};
+ const item={target:{kind:'item',group:'강종',hs_codes:[],specification:'OLD-70',requirements:''},source_pages:[1]};
+ const state={revision:2,reviews:{supplier:[supplier],item:[item]},document_notes:{supplier:[],item:[]},
+  conditions:['supplier','item'].map(source_document_id=>({source_document_id,status:'candidate'}))};
+ const api={requestJson:async(url,opts)=>{
+  if(url.endsWith('/reviews/item')){
+   const data=JSON.parse(opts.body);assert.deepEqual(data.expected_rows,[item]);
+   state.reviews.item=data.rows;state.conditions[1].status='confirmed';state.revision++;
+  }else assert.match(url,/\/investigation$/);
+  return structuredClone(state);
+ }};
+ host.load('documents/review_sheet.js');h.load('documents/investigation.js');
+ const review=host.window.investigationSheet;
+ const investigation=h.window.createInvestigationController({api,sheet:review,messages:h.messages,
+  isBusy:()=>false,setBusy(){},getWorkspace:()=>null,beginRequest:()=>({controller:new AbortController()}),
+  checkRequest(){},endRequest(){}});
+ host.beforeSync=()=>{if(host.sheets[1]?.tables.items.length)throw Error('작성 응답 유실');};
+ await assert.rejects(review.ensure(cid,'supplier','거래처.pdf',[supplier]),/작성 응답 유실/);
+ host.beforeSync=null;
+ await review.ensure(cid,'item','품목.pdf',[item]);await investigation.load(cid);
+ const sheet=host.sheets[2];sheet.cells[4][2]='EDITED-70';
+ await investigation.previewApply();assert.match(h.chatText(),/EDITED-70/);await h.messages.command('적용');
+ assert.equal(state.reviews.item[0].target.specification,'EDITED-70');
+ assert.deepEqual(state.conditions.map(c=>c.status),['candidate','confirmed']);
+ assert.equal(investigation.info('supplier').ready,false);
+ h.beforeApply=investigation.ensureSynced;
+ h.modelReferences=()=>state.reviews.item.map(r=>({model:r.target.specification,category:r.target.group}));
+ await investigation.ensureSynced();await f.preview();await h.messages.command('적용');
+ assert.deepEqual(f.sheet.cells[1].slice(2,4),['EDITED-70','강종']);
+ sheet.cells[4][2]='UNSAVED';await assert.rejects(investigation.ensureSynced(),/반영하지 않은 수정/);
+ sheet.tables.items[0].count=0;await assert.rejects(investigation.ensureSynced(),/반영하지 않은 수정/);
+});

@@ -63,9 +63,9 @@ function createInvestigationHost() {
         tables:{getItemOrNullObject(id){return sheets.flatMap(s=>s.tables.items).find(t=>t.id===id||t.name===id)||{isNullObject:true,load(){}};}},
         worksheets:{items:sheets,load(){},add:addSheet,getItem(id){const s=sheets.find(s=>s.id===id||s.name.toLowerCase()===id.toLowerCase());if(!s)throw new Error('sheet not found');return s;},
             getItemOrNullObject(id){return sheets.find(s=>s.id===id||s.name.toLowerCase()===id.toLowerCase())||{isNullObject:true,load(){}};}},
-        settings:{add:(key,value)=>settings.set(key,structuredClone(value)),getItemOrNullObject:key=>({value:settings.get(key),isNullObject:!settings.has(key),load(){}})} }};
+        settings:{add:(key,value)=>settings.set(key,structuredClone(value)),getItemOrNullObject:key=>({value:structuredClone(settings.get(key)),isNullObject:!settings.has(key),load(){}})} }};
     host.Excel={run:fn=>fn(context)};
-    host.window={workspaceSheet:{requireExcel(){}},errorMessages:{}};
+    host.window={apiClient:{newRequestId:()=>String(++next)},workspaceSheet:{requireExcel(){}},errorMessages:{}};
     const sandbox=vm.createContext({window:host.window,Excel:host.Excel,console,Map,Set,performance,setTimeout,TextEncoder,Uint8Array});
     host.load=file=>vm.runInContext(fs.readFileSync(path.join(__dirname,'../../src/static/excel',file),'utf8'),sandbox);
     host.addSheet=addSheet;host.sheets=sheets;host.settings=settings;host.context=context;

@@ -119,7 +119,7 @@ test('reflection button rechecks an existing edited sheet after a late extractio
 
 test('reflection saves the reuploaded PDF and preserves the unfinished attachment for retry',async()=>{
  const h=await setup(true), button=h.node('documents-apply');
- h.excel.beforeSync=()=>{if(h.excel.sheets.length)throw Error('검토 시트 작성 실패');};
+ h.excel.beforeSync=()=>{if(h.excel.sheets[0]?.tables.items.length)throw Error('검토 시트 작성 실패');};
  await h.upload('거래처.pdf');
  h.excel.beforeSync=null;
  const first=h.documents.items()[0], unfinished=h.excel.sheets[0];
@@ -246,8 +246,10 @@ test('normal reading and sheet creation never show retry guidance; actual failur
  assert.match(h.node('documents-list').textContent,/추출 중/);assert.doesNotMatch(h.node('documents-list').textContent,/재시도/);
  release();await uploading;h.api.requestJson=original;assert.doesNotMatch(h.node('documents-list').textContent,/재시도/);
  const ensure=h.window.investigationSheet.ensure;h.window.investigationSheet.ensure=async()=>{throw Error('시트 작성 실패');};
- await h.upload('품목.pdf');assert.match(h.node('documents-list').textContent,/추출 재시도/);
+ await h.upload('품목.pdf');assert.match(h.node('documents-list').textContent,/Excel 작성 실패.*보존.*검토 시트 재시도/s);
+ assert.doesNotMatch(h.node('documents-list').textContent,/추출 재시도/);
  h.window.investigationSheet.ensure=ensure;const doc=h.documents.items()[1];await h.investigation.extract(doc.document_id,doc.filename);
+ assert.equal(h.calls.filter(c=>c.url.includes('/extractions/')).length,2);
  assert.doesNotMatch(h.node('documents-list').textContent,/재시도/);
 });
 
@@ -491,4 +493,166 @@ test('retry never announces success for a renamed sheet left by an interrupted r
  assert.equal(await h.investigation.extract(doc.document_id,doc.filename),true);
  assert.equal(h.excel.sheets.length,1);
  assert.match(h.node('documents-status').textContent,/저장된 조건.*복구했어요/);
+});
+
+for(const phase of ['write','link','lost link','activate']) test('initial review retry preserves edits after '+phase,async()=>{
+ const h=await setup(true),settings=h.excel.context.workbook.settings,add=settings.add;
+ let injected=false;
+ settings.add=(key,value)=>{
+  if(phase==='link'&&!injected&&value.entries.length){injected=true;throw Error('연결 실패');}
+  return add(key,value);
+ };
+ h.excel.beforeSync=()=>{
+  if(injected||!h.excel.sheets[0]?.tables.items.length)return;
+  if(phase==='write'||phase==='lost link'&&[...h.excel.settings.values()][0]?.entries.length||phase==='activate'&&h.excel.active){
+   injected=true;throw Error('응답 유실');
+  }
+ };
+ await h.upload('거래처.pdf');
+ const [doc]=h.documents.items(),[sheet]=h.excel.sheets;
+ assert.ok(injected);
+ sheet.cells[4][1]='첫 시트 수정';sheet.name='이름 변경';
+ const writes=h.excel.writes.length;
+ if(phase==='activate'||phase==='lost link'){
+  assert.equal(h.investigation.info(doc.document_id).ready,true);
+  assert.doesNotMatch(h.node('documents-list').textContent,/재시도/);
+  assert.match(h.node('documents-list').textContent,phase==='activate'?/활성화/:/연결/);
+ }
+ await h.investigation.load('conversation');
+ for(let i=0;i<2;i++)assert.equal(await h.investigation.extract(doc.document_id,doc.filename),true);
+ assert.equal(h.excel.sheets.length,1);assert.equal(sheet.tables.items.length,1);
+ assert.equal(h.excel.writes.length,writes);
+ assert.equal(h.calls.filter(c=>c.url.includes('/extractions/')).length,1);
+ await h.node('documents-apply').emit('click');assert.match(h.chatText(),/첫 시트 수정/);
+ await h.messages.command('적용');assert.equal(h.state.reviews[doc.document_id][0].target.company_name,'첫 시트 수정');
+});
+
+test('an untracked new sheet blocks retry even after rename and a same-name replacement',async()=>{
+ const h=await setup();
+ h.excel.beforeSync=()=>{if(h.excel.sheets.length)throw Error('시트 추가 응답 유실');};
+ await h.upload('거래처.pdf');h.excel.beforeSync=null;
+ const [doc]=h.documents.items(),[partial]=h.excel.sheets;
+ partial.name='이름 변경';partial.cells[0]=['보존'];
+ const other=h.excel.addSheet('거래처',[['별도 자료']]);
+ await h.investigation.load('conversation');
+ for(let i=0;i<2;i++)assert.equal(await h.investigation.extract(doc.document_id,doc.filename),false);
+ assert.match(h.node('documents-list').textContent,/거래처.pdf.*원래 표와 열/s);
+ assert.deepEqual(h.excel.sheets,[partial,other]);assert.equal(h.excel.writes.length,0);
+ assert.deepEqual(partial.cells,[['보존']]);assert.deepEqual(other.cells,[['별도 자료']]);
+});
+
+test('mixed review retries only reconnect the interrupted kind, leaving unrelated names alone',async()=>{
+ const h=await setup(),original=h.api.requestJson;
+ h.api.requestJson=async(url,opts)=>{
+  const result=await original(url,opts);
+  if(url.includes('/extractions/')){
+   h.state.reviews[JSON.parse(opts.body).document_id].push(structuredClone(item));
+   return structuredClone(h.state);
+  }
+  return result;
+ };
+ h.excel.beforeSync=()=>{if(h.excel.sheets[1]?.tables.items.length)throw Error('품목 작성 응답 유실');};
+ await h.upload('혼합.pdf');h.excel.beforeSync=null;
+ const [doc]=h.documents.items(),[first,second]=h.excel.sheets,writes=h.excel.writes.length;
+ first.cells[4][1]='거래처 수정';second.cells[4][2]='품목 수정';
+ second.name='이름 변경';const unrelated=h.excel.addSheet('혼합 1',[['보존']]);
+ second.cells[3][2]='다른 열';
+ assert.equal(await h.investigation.extract(doc.document_id,doc.filename),false);
+ assert.match(h.node('documents-list').textContent,/품목.*원래 표와 열/s);
+ second.cells[3][2]='규격';
+ assert.equal(await h.investigation.extract(doc.document_id,doc.filename),true);
+ assert.deepEqual(h.excel.sheets,[first,second,unrelated]);assert.equal(h.excel.writes.length,writes);
+ assert.equal(h.calls.filter(c=>c.url.includes('/extractions/')).length,1);
+ await h.investigation.previewApply();await h.messages.command('적용');
+ const rows=h.state.reviews[doc.document_id];
+ assert.equal(rows[0].target.company_name,'거래처 수정');assert.equal(rows[1].target.specification,'품목 수정');
+});
+
+for(const phase of ['upload','extract','unknown']) test('lost server response rechecks '+phase,async()=>{
+ const h=await setup(),original=h.api.requestJson;
+ let lost=false;
+ h.api.requestJson=async(url,opts)=>{
+  if(lost&&phase==='unknown'&&url.endsWith('/investigation'))throw Error('재조회 실패');
+  const result=await original(url,opts);
+  if(!lost&&url.includes(phase==='upload'?'/documents/':'/extractions/')){lost=true;throw Error('응답 유실');}
+  return result;
+ };
+ await h.upload('거래처.pdf');
+ assert.equal(h.documents.items().length,1);
+ const [doc]=h.documents.items();
+ if(phase==='upload')assert.match(h.node('documents-list').textContent,/PDF 읽기 응답 오류.*저장된 첨부/);
+ if(phase==='extract')assert.match(h.node('documents-list').textContent,/서버 추출 응답 오류.*저장된 결과/);
+ if(phase==='unknown'){
+  assert.equal(h.excel.sheets.length,0);
+  assert.match(h.node('documents-list').textContent,/서버 추출.*저장 여부를 확인하지 못/s);
+  h.api.requestJson=original;await h.investigation.extract(doc.document_id,doc.filename);
+ }
+ assert.equal(h.investigation.info(doc.document_id).ready,true);assert.equal(h.excel.sheets.length,1);
+ assert.equal(h.calls.filter(c=>c.url.includes('/extractions/')).length,1);
+});
+
+test('activation and verification both failing cannot report a ready sheet',async()=>{
+ const h=await setup();
+ h.excel.beforeSync=()=>{if(h.excel.active)throw Error('Excel 응답 없음');};
+ await h.upload('거래처.pdf');h.excel.beforeSync=null;
+ const [doc]=h.documents.items();
+ assert.equal(h.investigation.info(doc.document_id).ready,false);
+ assert.match(h.node('documents-list').textContent,/활성화 실패.*보존.*연결을 확인하지 못/s);
+ assert.equal(await h.investigation.extract(doc.document_id,doc.filename),true);
+ assert.equal(h.excel.sheets.length,1);assert.equal(h.calls.filter(c=>c.url.includes('/extractions/')).length,1);
+});
+
+test('stopping a lost upload lookup ignores the late list and stops the queue',async()=>{
+ const h=await setup(),original=h.api.requestJson;
+ let release,entered,signal;
+ const started=new Promise(resolve=>entered=resolve);
+ h.api.requestJson=async(url,opts)=>{
+  const result=await original(url,opts);
+  if(url.includes('/documents/'))throw Error('응답 유실');
+  if(url.endsWith('/documents')&&!release){
+   signal=opts?.signal;entered();await new Promise(resolve=>release=resolve);
+  }
+  return result;
+ };
+ const pending=h.upload('첫째.pdf','둘째.pdf');
+ await started;await h.node('composer').emit('submit');release();await pending;
+ assert.equal(h.calls.filter(c=>c.url.includes('/documents/')).length,1);
+ assert.equal(h.calls.filter(c=>c.url.endsWith('/cancel')).length,1);
+ assert.equal(h.calls.filter(c=>c.url.includes('/extractions/')).length,0);
+ assert.equal(signal.aborted,true);
+ assert.equal(h.documents.items().length,0);assert.equal(h.node('documents-list').children.length,0);
+ assert.match(h.node('documents-status').textContent,/중지했어요/);
+ assert.equal(h.node('notice').textContent,'');assert.equal(h.chat.isBusy(),false);
+});
+
+for(const saved of [true,false]) test('reopening the drawer resolves unknown upload storage: '+saved,async()=>{
+ const h=await setup(true),original=h.api.requestJson;
+ let did,lookups=0,posts=0;
+ h.api.requestJson=async(url,opts)=>{
+  if(url.includes('/documents/')){
+   posts++;did=url.split('/documents/')[1].split('?')[0];
+   if(saved)await original(url,opts);
+   throw Error('응답 유실');
+  }
+  if(url.endsWith('/documents')&&++lookups<=2)throw Error('목록 조회 실패');
+  return original(url,opts);
+ };
+ await h.upload('거래처.pdf');
+ const reopen=async()=>{await h.node('documents-close').emit('click');await h.node('documents-toggle').emit('click');};
+ const status=h.node('documents-status');
+ const first=status.textContent;await reopen();const retry=status.textContent;
+ assert.equal(h.documents.items().length,0);assert.equal(h.chat.isBusy(),false);
+ await reopen();assert.equal(lookups,3);
+ assert.match(first,/저장 여부.*추출내용/);assert.match(retry,/저장 여부.*추출내용/);
+ if(saved){
+  assert.equal(h.documents.items()[0].document_id,did);
+  assert.match(status.textContent,/저장된 첨부.*추출 재시도/);
+  h.chatReply={answer:'추출할게.',ui_action:{type:'document_action',action:'extract',document_id:did}};
+  h.node('message').value='거래처.pdf 추출 재시도';await h.chat.sendMessage();
+  assert.equal(h.investigation.info(did).ready,true);
+ }else{
+  assert.match(status.textContent,/첨부되지.*다시 첨부/);assert.equal(h.documents.items().length,0);
+ }
+ assert.equal(posts,1);assert.equal(h.excel.sheets.length,Number(saved));
+ assert.equal(h.calls.filter(c=>c.url.includes('/extractions/')).length,Number(saved));
 });
